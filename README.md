@@ -1,4 +1,14 @@
-# lemonin
+# 🍋 lemonin
+
+> **Delightful, instant file conversion right under your cursor on macOS.**  
+> Drag a file, hold `Shift`, and drop it onto a juicy lemon-slice radial menu!
+
+[![Platform: macOS 13.0+](https://img.shields.io/badge/Platform-macOS%2013.0%2B-black?logo=apple&style=flat-square)](https://apple.com)
+[![Language: Swift 6](https://img.shields.io/badge/Language-Swift%206.0%2B-F05138?logo=swift&style=flat-square)](https://swift.org)
+[![Build: SPM](https://img.shields.io/badge/Build-SwiftPM%20%2F%20Bundle-orange?style=flat-square)](Package.swift)
+[![Test Suite: Passing](https://img.shields.io/badge/Tests-100%25%20Passing-brightgreen?style=flat-square)](Tests/LemoninTests/)
+
+---
 
 A native macOS menu bar utility for instant file conversion. Drag files from Finder, hold `Shift`, and drop them onto a radial menu under your cursor.
 
