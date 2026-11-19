@@ -1,0 +1,41 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Xcode / SPM
+.build/
+Packages/
+Package.pins
+Package.resolved
+xcuserdata/
+*.xcworkspace/
+*.xcuserstate
+DerivedData/
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+
+# App bundle output
+*.app/
+dist/
+
+# Artifacts & local environments
+.vscode/
+.env
+.env.local
+.gemini/
+graphify-out/
+
+#Ignore By User
+docs/
+
+# Test samples & conversion outputs
+samples/input/*
+!samples/input/.gitkeep
+samples/output/*
+!samples/output/.gitkeep

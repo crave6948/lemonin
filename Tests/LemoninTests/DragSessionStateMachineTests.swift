@@ -1,0 +1,394 @@
+import Foundation
+import CoreGraphics
+import AppKit
+import LemoninCore
+
+@MainActor
+public enum DragSessionStateMachineTests {
+    public static func run() {
+        print("  Running DragSessionStateMachineTests...")
+        testInitialStateIsIdle()
+        testStartDragWithoutShift()
+        testStartDragWithShift()
+        testShiftKeyDownAndUpTransitions()
+        testShiftKeyDownFromIdleWithURLsTransitionsToActiveOverlay()
+        testRapidShiftToggling()
+        testMouseMovementUpdatesHoverSlice()
+        testMouseUpOnHoveredSliceTriggersConversion()
+        testDirectDropWithHandleDrop()
+        testMouseUpInCenterHubCancels()
+        testMouseUpOutsideRadiusCancels()
+        testDragEmptyURLsRemainsIdle()
+        testDragTargetViewIsFlipped()
+        testAllowedSourceApplicationFinderOnly()
+        testAllowedSourceApplicationCustomAllowlist()
+        testFreshDragPasteboardRequiresChangeCountAdvance()
+        testFilterConvertibleFileURLsRejectsRemoteWebURLs()
+        testEvaluateDragCandidateEndToEnd()
+        print("  ✔ DragSessionStateMachineTests passed.")
+    }
+
+    private static func testInitialStateIsIdle() {
+        let sm = DragSessionStateMachine()
+        assert(sm.state == .idle, "Initial state must be .idle")
+        assert(!sm.isOverlayActive, "Overlay should not be active initially")
+        assert(sm.currentFileURLs.isEmpty, "Current file URLs should be empty initially")
+        assert(sm.hoveredSliceIndex == nil, "Hovered slice should be nil initially")
+    }
+
+    private static func testStartDragWithoutShift() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
+        let initialPoint = CGPoint(x: 200, y: 300)
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: false, mouseLocation: initialPoint)
+        assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "Should be in draggingWithoutTrigger state")
+        assert(!sm.isOverlayActive, "Overlay must remain inactive without Shift")
+        assert(sm.currentFileURLs == dummyURLs, "Current file URLs should match")
+    }
+
+    private static func testStartDragWithShift() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
+        let initialPoint = CGPoint(x: 200, y: 300)
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: initialPoint)
+        assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: initialPoint, hoveredSlice: nil), "Should immediately enter activeOverlay with centerPoint")
+        assert(sm.isOverlayActive, "Overlay must be active")
+        assert(sm.centerPoint == initialPoint, "Center point must match mouse location")
+        assert(sm.hoveredSliceIndex == nil, "Hovered slice should initially be nil")
+    }
+
+    private static func testShiftKeyDownAndUpTransitions() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
+        let dragPoint = CGPoint(x: 100, y: 150)
+        let shiftPoint = CGPoint(x: 120, y: 180)
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: false, mouseLocation: dragPoint)
+        assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "State should be draggingWithoutTrigger")
+
+        // Press Shift
+        sm.handleShiftKeyDown(mouseLocation: shiftPoint)
+        assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: shiftPoint, hoveredSlice: nil), "State should transition to activeOverlay with shiftPoint as center")
+        assert(sm.isOverlayActive, "Overlay should now be active")
+
+        // Release Shift
+        sm.handleShiftKeyUp()
+        assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "State should return to draggingWithoutTrigger when Shift is released")
+        assert(!sm.isOverlayActive, "Overlay should be dismissed")
+    }
+
+    private static func testRapidShiftToggling() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/document.pdf")]
+        let startPoint = CGPoint(x: 250, y: 250)
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: false, mouseLocation: startPoint)
+
+        // Rapid Shift toggling 10 times in a row
+        for i in 0..<10 {
+            let loc = CGPoint(x: 250 + i, y: 250 + i)
+            sm.handleShiftKeyDown(mouseLocation: loc)
+            assert(sm.isOverlayActive, "Overlay must be active on iteration \(i) when Shift is pressed")
+            assert(sm.centerPoint == loc, "Center point must be updated on shift key down")
+
+            sm.handleShiftKeyUp()
+            assert(!sm.isOverlayActive, "Overlay must be inactive on iteration \(i) when Shift is released")
+            assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "Must maintain draggingWithoutTrigger state")
+        }
+    }
+
+    private static func testMouseMovementUpdatesHoverSlice() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.jpg")]
+        let center = CGPoint(x: 140, y: 140)
+        let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
+        let slices: [TargetFormat] = [.png, .webp, .pdf, .tiff] // 4 slices
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+
+        // Move into slice 0 (North-East quadrant)
+        let slice0Point = CGPoint(x: center.x + 60, y: center.y - 60)
+        sm.handleMouseMoved(to: slice0Point, geometry: geometry, sliceCount: slices.count)
+        assert(sm.hoveredSliceIndex == 0, "Hovered slice must be 0")
+
+        // Move into slice 2 (South-West quadrant)
+        let slice2Point = CGPoint(x: center.x - 60, y: center.y + 60)
+        sm.handleMouseMoved(to: slice2Point, geometry: geometry, sliceCount: slices.count)
+        assert(sm.hoveredSliceIndex == 2, "Hovered slice must be 2")
+
+        // Move back to center hub (distance < innerRadius)
+        let hubPoint = CGPoint(x: center.x + 10, y: center.y + 10)
+        sm.handleMouseMoved(to: hubPoint, geometry: geometry, sliceCount: slices.count)
+        assert(sm.hoveredSliceIndex == nil, "Hovered slice must be nil inside center hub")
+    }
+
+    private static func testMouseUpOnHoveredSliceTriggersConversion() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.jpg")]
+        let center = CGPoint(x: 140, y: 140)
+        let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
+        let slices: [TargetFormat] = [.png, .webp, .pdf, .tiff]
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+
+        // Hover over slice 1 (South-East)
+        let slice1Point = CGPoint(x: center.x + 60, y: center.y + 60)
+        sm.handleMouseMoved(to: slice1Point, geometry: geometry, sliceCount: slices.count)
+        assert(sm.hoveredSliceIndex == 1, "Must hover slice 1")
+
+        // Release mouse
+        sm.handleMouseUp(at: slice1Point, availableSlices: slices, geometry: geometry)
+        assert(sm.state == .converting(fileURLs: dummyURLs, target: .webp), "State must transition to converting with target webp")
+
+        // Complete conversion
+        sm.finishConverting()
+        assert(sm.state == .idle, "State must reset to idle after conversion")
+    }
+
+    private static func testMouseUpInCenterHubCancels() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.jpg")]
+        let center = CGPoint(x: 140, y: 140)
+        let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
+        let slices: [TargetFormat] = [.png, .webp]
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+
+        // Mouse released in center hub
+        sm.handleMouseUp(at: center, availableSlices: slices, geometry: geometry)
+        assert(sm.state == .idle, "Releasing mouse in center hub must cancel and reset to .idle")
+    }
+
+    private static func testMouseUpOutsideRadiusCancels() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.jpg")]
+        let center = CGPoint(x: 140, y: 140)
+        let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0, selectionPadding: 24.0)
+        let slices: [TargetFormat] = [.png, .webp]
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+
+        // Mouse released far away
+        let farPoint = CGPoint(x: 500, y: 500)
+        sm.handleMouseUp(at: farPoint, availableSlices: slices, geometry: geometry)
+        assert(sm.state == .idle, "Releasing mouse outside menu must cancel and reset to .idle")
+    }
+
+    private static func testDragEmptyURLsRemainsIdle() {
+        var sm = DragSessionStateMachine()
+        sm.handleDragStarted(fileURLs: [], isShiftPressed: true, mouseLocation: .zero)
+        assert(sm.state == .idle, "Empty fileURLs must leave state as .idle")
+    }
+
+    private static func testShiftKeyDownFromIdleWithURLsTransitionsToActiveOverlay() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
+        let point = CGPoint(x: 150, y: 150)
+
+        // Calling handleShiftKeyDown from .idle without URLs should remain idle
+        sm.handleShiftKeyDown(mouseLocation: point)
+        assert(sm.state == .idle, "handleShiftKeyDown without URLs from idle must remain .idle")
+
+        // Calling handleShiftKeyDown from .idle with URLs should enter .activeOverlay
+        sm.handleShiftKeyDown(mouseLocation: point, fileURLs: dummyURLs)
+        assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: point, hoveredSlice: nil), "handleShiftKeyDown with URLs from idle must transition to .activeOverlay")
+        assert(sm.isOverlayActive, "Overlay must be active")
+        assert(sm.centerPoint == point, "Center point must match")
+    }
+
+    private static func testDirectDropWithHandleDrop() {
+        var sm = DragSessionStateMachine()
+        let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
+        let center = CGPoint(x: 100, y: 100)
+
+        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+        assert(sm.isOverlayActive, "Overlay must be active")
+
+        sm.handleDrop(target: .pdf)
+        assert(sm.state == .converting(fileURLs: dummyURLs, target: .pdf), "State must be .converting with target .pdf")
+
+        sm.finishConverting()
+        assert(sm.state == .idle, "State must reset to .idle after finishConverting")
+    }
+
+    @MainActor
+    private static func testDragTargetViewIsFlipped() {
+        let view = DragTargetView()
+        assert(view.isFlipped == true, "DragTargetView.isFlipped must be true so AppKit coordinates match SwiftUI and RadialMenuGeometry")
+    }
+
+    @MainActor
+    private static func testAllowedSourceApplicationFinderOnly() {
+        assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.apple.finder"), "Finder must be allowed")
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.apple.Safari"), "Safari must be rejected")
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.google.Chrome"), "Chrome must be rejected")
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.arako.lemonin"), "Lemonin itself must be rejected")
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: ""), "Empty bundle identifier must be rejected")
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: nil), "Nil bundle identifier must be rejected")
+
+        let workspace = MockWorkspaceManager()
+        assert(workspace.frontmostApplicationBundleIdentifier == "com.apple.finder", "MockWorkspaceManager must default to Finder")
+        workspace.frontmostApplicationBundleIdentifier = "com.apple.Safari"
+        assert(workspace.frontmostApplicationBundleIdentifier == "com.apple.Safari", "MockWorkspaceManager must allow overriding frontmost bundle ID")
+        workspace.reset()
+        assert(workspace.frontmostApplicationBundleIdentifier == "com.apple.finder", "MockWorkspaceManager.reset() must restore Finder default")
+    }
+
+    private static func testAllowedSourceApplicationCustomAllowlist() {
+        // Finder must always be allowed even when allowedBundleIdentifiers is empty or excludes Finder
+        assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.apple.finder", allowedBundleIdentifiers: []), "Finder must be allowed even with empty allowlist")
+        assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "COM.APPLE.FINDER", allowedBundleIdentifiers: ["com.apple.Safari"]), "Case-variant Finder must be allowed even when omitted from allowlist")
+
+        let allowlist: Set<String> = ["com.apple.Safari", " ", ""]
+        assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.apple.Safari", allowedBundleIdentifiers: allowlist), "Exact allowed bundle ID must be permitted")
+        assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.apple.safari", allowedBundleIdentifiers: allowlist), "Case-insensitive allowed bundle ID must be permitted")
+        assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "  com.apple.Safari  ", allowedBundleIdentifiers: allowlist), "Whitespace-padded candidate matching allowlist must be permitted")
+
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.google.Chrome", allowedBundleIdentifiers: allowlist), "Unlisted bundle ID must be rejected")
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "", allowedBundleIdentifiers: allowlist), "Empty bundle ID must be rejected even if allowlist contains empty strings")
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "   ", allowedBundleIdentifiers: allowlist), "Whitespace bundle ID must be rejected even if allowlist contains whitespace")
+        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: nil, allowedBundleIdentifiers: allowlist), "Nil bundle ID must be rejected")
+
+        // evaluateDragCandidate with custom allowlist
+        let localPNG = URL(fileURLWithPath: "/tmp/photo.png")
+        let remotePNG = URL(string: "https://example.com/photo.png")!
+
+        let safariLocal = DragSessionStateMachine.evaluateDragCandidate(
+            urls: [localPNG],
+            frontmostBundleIdentifier: "com.apple.Safari",
+            currentChangeCount: 11,
+            baselineChangeCount: 10,
+            allowedBundleIdentifiers: ["com.apple.Safari"]
+        )
+        assert(safariLocal == [localPNG], "Allowed Safari + fresh pasteboard + local convertible URL must succeed")
+
+        let safariRemote = DragSessionStateMachine.evaluateDragCandidate(
+            urls: [remotePNG],
+            frontmostBundleIdentifier: "com.apple.Safari",
+            currentChangeCount: 11,
+            baselineChangeCount: 10,
+            allowedBundleIdentifiers: ["com.apple.Safari"]
+        )
+        assert(safariRemote.isEmpty, "Allowed Safari must still reject remote web URLs")
+
+        let chromeLocal = DragSessionStateMachine.evaluateDragCandidate(
+            urls: [localPNG],
+            frontmostBundleIdentifier: "com.google.Chrome",
+            currentChangeCount: 11,
+            baselineChangeCount: 10,
+            allowedBundleIdentifiers: ["com.apple.Safari"]
+        )
+        assert(chromeLocal.isEmpty, "Unlisted Chrome must be rejected")
+
+        let finderLocal = DragSessionStateMachine.evaluateDragCandidate(
+            urls: [localPNG],
+            frontmostBundleIdentifier: "com.apple.finder",
+            currentChangeCount: 11,
+            baselineChangeCount: 10,
+            allowedBundleIdentifiers: ["com.apple.Safari"]
+        )
+        assert(finderLocal == [localPNG], "Finder must still succeed when omitted from custom allowlist")
+    }
+
+    private static func testFreshDragPasteboardRequiresChangeCountAdvance() {
+        assert(!DragSessionStateMachine.isFreshDragPasteboard(currentChangeCount: -1, baselineChangeCount: -1), "(-1, -1) must be rejected")
+        assert(!DragSessionStateMachine.isFreshDragPasteboard(currentChangeCount: 42, baselineChangeCount: -1), "(42, -1) must be rejected")
+        assert(!DragSessionStateMachine.isFreshDragPasteboard(currentChangeCount: -1, baselineChangeCount: 42), "(-1, 42) must be rejected")
+        assert(!DragSessionStateMachine.isFreshDragPasteboard(currentChangeCount: 42, baselineChangeCount: 42), "(42, 42) must be rejected")
+        assert(!DragSessionStateMachine.isFreshDragPasteboard(currentChangeCount: 0, baselineChangeCount: 0), "(0, 0) must be rejected")
+        assert(DragSessionStateMachine.isFreshDragPasteboard(currentChangeCount: 43, baselineChangeCount: 42), "(43, 42) must be accepted")
+        assert(DragSessionStateMachine.isFreshDragPasteboard(currentChangeCount: 1, baselineChangeCount: 0), "(1, 0) must be accepted")
+    }
+
+    @MainActor
+    private static func testFilterConvertibleFileURLsRejectsRemoteWebURLs() {
+        let remotePNG = URL(string: "https://example.com/photo.png")!
+        let remoteMP4 = URL(string: "http://example.com/clip.mp4")!
+        let dataURL = URL(string: "data:image/png;base64,AAAA")!
+        let unknownTXT = URL(fileURLWithPath: "/tmp/notes.txt")
+
+        let validPNG = URL(fileURLWithPath: "/tmp/photo.png")
+        let validUpperPNG = URL(fileURLWithPath: "/tmp/PHOTO.PNG")
+        let validPDF = URL(fileURLWithPath: "/tmp/doc.pdf")
+        let validMP4 = URL(fileURLWithPath: "/tmp/clip.mp4")
+
+        assert(DragSessionStateMachine.filterConvertibleFileURLs([remotePNG, remoteMP4, dataURL, unknownTXT]).isEmpty, "Remote, data, and unsupported local URLs must be rejected")
+        assert(DragSessionStateMachine.filterConvertibleFileURLs([validPNG, validUpperPNG, validPDF, validMP4]) == [validPNG, validUpperPNG, validPDF, validMP4], "Valid local convertible URLs must be accepted")
+
+        let mixed = [remotePNG, unknownTXT, validPNG, dataURL, validPDF]
+        assert(DragSessionStateMachine.filterConvertibleFileURLs(mixed) == [validPNG, validPDF], "Mixed array must keep only valid local convertible file URLs")
+
+        // Verify DragTargetView.configure also filters non-file and unsupported URLs
+        let targetView = DragTargetView()
+        var dropTriggered = false
+        targetView.configure(
+            items: [.format(.pdf)],
+            sourceURLs: [remotePNG, unknownTXT, validPNG],
+            onDropItem: { _, _ in dropTriggered = true }
+        )
+        assert(targetView.hostView.rootView.sourceURL == validPNG, "DragTargetView.configure must pass filtered primaryURL")
+        assert(targetView.hostView.rootView.sourceURLs == [validPNG], "DragTargetView.configure must pass only valid local URLs to hostView")
+
+        targetView.configure(
+            items: [.format(.pdf)],
+            sourceURL: remotePNG,
+            onDropItem: { _, _ in dropTriggered = true }
+        )
+        assert(targetView.hostView.rootView.sourceURL == nil, "DragTargetView.configure must clear primaryURL when all URLs are rejected")
+        assert(targetView.hostView.rootView.sourceURLs.isEmpty, "DragTargetView.configure must pass empty sourceURLs when all URLs are rejected")
+        targetView.hostView.rootView.onSelectItem?(.format(.pdf))
+        assert(!dropTriggered, "onDropItem must not fire when DragTargetView.configure filtered out all URLs")
+    }
+
+    private static func testEvaluateDragCandidateEndToEnd() {
+        let localPNG = URL(fileURLWithPath: "/tmp/photo.png")
+        let remotePNG = URL(string: "https://example.com/photo.png")!
+
+        let accepted = DragSessionStateMachine.evaluateDragCandidate(
+            urls: [localPNG],
+            frontmostBundleIdentifier: "com.apple.finder",
+            currentChangeCount: 11,
+            baselineChangeCount: 10
+        )
+        assert(accepted == [localPNG], "Finder + fresh changeCount + local PNG must succeed")
+
+        let nonFinder = DragSessionStateMachine.evaluateDragCandidate(
+            urls: [localPNG],
+            frontmostBundleIdentifier: "com.apple.Safari",
+            currentChangeCount: 11,
+            baselineChangeCount: 10
+        )
+        assert(nonFinder.isEmpty, "Non-Finder source must return empty URLs")
+
+        let stalePasteboard = DragSessionStateMachine.evaluateDragCandidate(
+            urls: [localPNG],
+            frontmostBundleIdentifier: "com.apple.finder",
+            currentChangeCount: 10,
+            baselineChangeCount: 10
+        )
+        assert(stalePasteboard.isEmpty, "Stale drag pasteboard must return empty URLs")
+
+        let remotePayload = DragSessionStateMachine.evaluateDragCandidate(
+            urls: [remotePNG],
+            frontmostBundleIdentifier: "com.apple.finder",
+            currentChangeCount: 11,
+            baselineChangeCount: 10
+        )
+        assert(remotePayload.isEmpty, "Remote web URL payload must return empty URLs")
+
+        // State machine rejection of non-file / remote URLs
+        var sm = DragSessionStateMachine()
+        sm.handleDragStarted(fileURLs: [remotePNG], isShiftPressed: true, mouseLocation: .zero)
+        assert(sm.state == .idle && !sm.isOverlayActive, "handleDragStarted with remote URL must stay .idle")
+
+        sm.handleShiftKeyDown(mouseLocation: .zero, fileURLs: [remotePNG])
+        assert(sm.state == .idle && !sm.isOverlayActive, "handleShiftKeyDown from .idle with remote URL must stay .idle")
+
+        sm.handleDragStarted(fileURLs: [localPNG], isShiftPressed: false, mouseLocation: .zero)
+        assert(sm.state == .draggingWithoutTrigger(fileURLs: [localPNG]), "Precondition: valid drag enters draggingWithoutTrigger")
+        sm.handleShiftKeyDown(mouseLocation: .zero, fileURLs: [remotePNG])
+        assert(sm.state == .idle && !sm.isOverlayActive, "handleShiftKeyDown from draggingWithoutTrigger with remote URL must reset to .idle")
+    }
+}

@@ -1,0 +1,830 @@
+import SwiftUI
+import AppKit
+import ApplicationServices
+import UniformTypeIdentifiers
+import LemoninCore
+
+public enum SettingsTab: String, CaseIterable, Identifiable {
+    case general = "General"
+    case slices = "Slices"
+    case pipelines = "Pipelines"
+    case permissions = "Permissions"
+
+    public var id: String { rawValue }
+
+    public var systemImage: String {
+        switch self {
+        case .general: return "gearshape"
+        case .slices: return "circle.hexagongrid"
+        case .pipelines: return "arrow.triangle.branch"
+        case .permissions: return "lock.shield"
+        }
+    }
+}
+
+/// View model backing SettingsView to manage UI state without reliance on external Swift macros.
+@MainActor
+public final class SettingsViewModel: ObservableObject {
+    @Published public var selectedTab: SettingsTab = .general
+    @Published public var selectedCategory: SourceCategory = .image
+    @Published public var isAccessibilityTrusted: Bool = AXIsProcessTrusted()
+    @Published public var isShowingAddPipelineSheet: Bool = false
+    @Published public var pipelineToEdit: ConversionPipeline? = nil
+    @Published public var bannerMessage: String? = nil
+    @Published public var allowedAppsMessage: String? = nil
+
+    public let preferences: AppPreferences
+
+    public init(preferences: AppPreferences = .shared) {
+        self.preferences = preferences
+    }
+
+    public func refreshAccessibilityStatus() {
+        isAccessibilityTrusted = AXIsProcessTrusted()
+    }
+
+    public func requestAccessibility() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+        refreshAccessibilityStatus()
+    }
+
+    public func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public var displayCustomFolderPath: String {
+        preferences.configuredOutputFolderURL.path
+    }
+
+    public func chooseCustomFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Select Folder"
+        if panel.runModal() == .OK, let url = panel.url {
+            preferences.customOutputFolderPath = url.path
+            // INVARIANT: Do NOT touch preferences.saveInSameFolderAsSource!
+        }
+    }
+
+    public func toggleSlice(_ target: TargetFormat, enable: Bool) {
+        var current = preferences.enabledSlices(for: selectedCategory)
+        if enable {
+            if !current.contains(target) && current.count < 8 {
+                current.append(target)
+            }
+        } else {
+            if current.count > 1 {
+                current.removeAll { $0 == target }
+            }
+        }
+        preferences.setEnabledSlices(current, for: selectedCategory)
+    }
+
+    public func moveSlice(_ target: TargetFormat, direction: Int) {
+        var current = preferences.enabledSlices(for: selectedCategory)
+        guard let idx = current.firstIndex(of: target) else { return }
+        let newIdx = idx + direction
+        guard newIdx >= 0 && newIdx < current.count else { return }
+        current.swapAt(idx, newIdx)
+        preferences.setEnabledSlices(current, for: selectedCategory)
+    }
+
+    // MARK: - Pipeline Actions
+
+    public func togglePipeline(_ pipeline: ConversionPipeline) {
+        var updated = pipeline
+        updated.isEnabled.toggle()
+        preferences.updatePipeline(updated)
+    }
+
+    public func deletePipeline(_ pipeline: ConversionPipeline) {
+        preferences.deletePipeline(id: pipeline.id)
+    }
+
+    public func resetPipelines() {
+        preferences.resetPipelines()
+    }
+
+    public func openPipelinesFolder() {
+        try? FileManager.default.createDirectory(at: preferences.pipelinesDirectoryURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(preferences.pipelinesDirectoryURL)
+    }
+
+    public func reloadPipelines() {
+        preferences.reloadPipelinesFromDisk()
+        bannerMessage = "Pipelines reloaded from disk."
+    }
+
+    public func backupNow() {
+        do {
+            let url = try preferences.createBackup(reason: "manual")
+            bannerMessage = "Backup created: \(url.lastPathComponent)"
+        } catch {
+            bannerMessage = "Backup failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func openBackupsFolder() {
+        try? FileManager.default.createDirectory(at: preferences.backupsDirectoryURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(preferences.backupsDirectoryURL)
+    }
+
+    // MARK: - Allowed Source Applications
+
+    public func allowedSourceAppDescriptors() -> [AllowedSourceAppDescriptor] {
+        preferences.allowedSourceBundleIDs.map {
+            AllowedSourceAppHelper.resolveDescriptor(bundleIdentifier: $0)
+        }
+    }
+
+    public func chooseAllowedSourceApplication() {
+        allowedAppsMessage = nil
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.prompt = "Add App"
+        if FileManager.default.fileExists(atPath: "/Applications") {
+            panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            addAllowedSourceApplication(at: url)
+        }
+    }
+
+    public func addAllowedSourceApplication(at url: URL) {
+        switch AllowedSourceAppHelper.addApplication(at: url, to: preferences) {
+        case .added:
+            allowedAppsMessage = nil
+        case .alreadyExists(let bundleID, let displayName):
+            if bundleID.lowercased() == DragSessionStateMachine.finderBundleIdentifier.lowercased() {
+                allowedAppsMessage = "Finder is already enabled by default."
+            } else {
+                allowedAppsMessage = "\(displayName) is already in the allowed applications list."
+            }
+        case .invalidBundle:
+            allowedAppsMessage = "The selected item does not have a valid application bundle identifier."
+        case .selfApplicationRejected:
+            allowedAppsMessage = "lemonin cannot be added as a source application."
+        }
+    }
+
+    public func removeAllowedSourceApplication(bundleIdentifier: String) {
+        preferences.removeAllowedSourceApplication(bundleIdentifier: bundleIdentifier)
+        allowedAppsMessage = nil
+    }
+}
+
+@MainActor
+public struct SettingsView: View {
+    @ObservedObject public var viewModel: SettingsViewModel
+    @ObservedObject public var preferences: AppPreferences
+
+    @MainActor
+    public init(viewModel: SettingsViewModel? = nil, preferences: AppPreferences = .shared) {
+        self.preferences = preferences
+        self.viewModel = viewModel ?? SettingsViewModel(preferences: preferences)
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            // Tab Selector Header
+            Picker("", selection: Binding(
+                get: { viewModel.selectedTab },
+                set: { viewModel.selectedTab = $0 }
+            )) {
+                ForEach(SettingsTab.allCases) { tab in
+                    Label(tab.rawValue, systemImage: tab.systemImage).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            Divider()
+
+            // Tab Content
+            Group {
+                switch viewModel.selectedTab {
+                case .general:
+                    generalTabView
+                case .slices:
+                    slicesTabView
+                case .pipelines:
+                    pipelinesTabView
+                case .permissions:
+                    permissionsTabView
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(20)
+        }
+        .frame(width: 500, height: 460)
+        .onAppear {
+            viewModel.refreshAccessibilityStatus()
+            viewModel.allowedAppsMessage = nil
+        }
+        .sheet(isPresented: $viewModel.isShowingAddPipelineSheet, onDismiss: {
+            viewModel.pipelineToEdit = nil
+        }) {
+            PipelineBuilderSheet(preferences: preferences, pipelineToEdit: viewModel.pipelineToEdit)
+        }
+    }
+
+    // MARK: - Tab 1: General
+
+    private var generalTabView: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 18) {
+                // Sound Effects Toggle
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Enable Sound Effects", isOn: Binding(
+                        get: { preferences.isSoundEffectsEnabled },
+                        set: { preferences.isSoundEffectsEnabled = $0 }
+                    ))
+                    .font(.headline)
+
+                    Text("Plays sound feedback when hovering over radial slices and upon successful conversion.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                // Output Destination Section
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Converted File Destination")
+                        .font(.headline)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        // 1. Checkbox Toggle
+                        Toggle("Save in the same folder as the source file", isOn: Binding(
+                            get: { preferences.saveInSameFolderAsSource },
+                            set: { preferences.saveInSameFolderAsSource = $0 }
+                        ))
+                        .toggleStyle(.checkbox)
+
+                        // 2. Custom Output Folder (Always visible, 100% interactive)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Custom Output Folder:")
+                                .font(.subheadline)
+                                .foregroundColor(.primary)
+
+                            HStack(spacing: 8) {
+                                Text(viewModel.displayCustomFolderPath)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .padding(6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color(NSColor.controlBackgroundColor))
+                                    .cornerRadius(6)
+
+                                Button("Choose...") {
+                                    viewModel.chooseCustomFolder()
+                                }
+                            }
+                        }
+                        .padding(.leading, 20)
+
+                        // 3. Clear Helper Guidance
+                        Text("When enabled, dropped files save alongside originals. Clipboard conversions and fallback outputs save to the custom folder (or Downloads).")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(.leading, 20)
+                    }
+                }
+
+                Divider()
+
+                // Multi-layer Slices Style
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Multi-layer Slices Style")
+                        .font(.headline)
+
+                    Picker("Interaction Style", selection: Binding(
+                        get: { preferences.radialMenuStyle },
+                        set: { preferences.radialMenuStyle = $0 }
+                    )) {
+                        ForEach(RadialMenuStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    Text(preferences.radialMenuStyle.detailDescription)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                // Allowed Source Applications
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Allowed Source Applications")
+                                .font(.headline)
+
+                            Text("Only files dragged from these applications trigger the lemon radial menu. Finder is always enabled.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button(action: { viewModel.chooseAllowedSourceApplication() }) {
+                            Label("Add App...", systemImage: "plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    if let message = viewModel.allowedAppsMessage {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
+
+                    let apps = viewModel.allowedSourceAppDescriptors()
+                    VStack(spacing: 6) {
+                        ForEach(apps) { app in
+                            HStack(spacing: 10) {
+                                Image(nsImage: AllowedSourceAppHelper.icon(for: app))
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .frame(width: 22, height: 22)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(app.displayName)
+                                        .fontWeight(.medium)
+                                        .lineLimit(1)
+
+                                    Text(app.isInstalled ? app.bundleIdentifier : "\(app.bundleIdentifier) • Not installed")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer()
+
+                                if app.isPinnedDefault {
+                                    Label("Always On", systemImage: "lock.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .help("Finder is always enabled and cannot be removed.")
+                                } else {
+                                    Button(action: {
+                                        viewModel.removeAllowedSourceApplication(bundleIdentifier: app.bundleIdentifier)
+                                    }) {
+                                        Image(systemName: "trash")
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("Remove \(app.displayName)")
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
+                            .cornerRadius(6)
+                        }
+                    }
+                }
+
+                Divider()
+
+                // Launch at Login Toggle
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Launch lemonin at Login", isOn: Binding(
+                        get: { preferences.launchAtLogin },
+                        set: { preferences.launchAtLogin = $0 }
+                    ))
+                    .font(.headline)
+
+                    Text("Automatically launches lemonin in the background to keep the radial companion active.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.trailing, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear {
+            viewModel.allowedAppsMessage = nil
+        }
+    }
+
+    // MARK: - Tab 2: Slices
+
+    private var slicesTabView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Source Category:")
+                    .font(.headline)
+
+                Picker("", selection: Binding(
+                    get: { viewModel.selectedCategory },
+                    set: { viewModel.selectedCategory = $0 }
+                )) {
+                    Text("Images").tag(SourceCategory.image)
+                    Text("PDFs").tag(SourceCategory.pdf)
+                    Text("Videos").tag(SourceCategory.video)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            Text("Select and reorder up to 8 conversion formats displayed in the radial lemon pie.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            // Slice list
+            let currentSlices = preferences.enabledSlices(for: viewModel.selectedCategory)
+            let allCandidates = viewModel.selectedCategory.allPossibleTargetFormats
+            let displayFormats = currentSlices + allCandidates.filter { !currentSlices.contains($0) }
+
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(displayFormats) { target in
+                        let isEnabled = currentSlices.contains(target)
+                        HStack {
+                            Image(systemName: target.systemImageName)
+                                .frame(width: 20)
+                                .foregroundColor(.accentColor)
+
+                            Text(target.displayName)
+                                .fontWeight(.medium)
+
+                            Text("(\(target.fileExtension))")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+
+                            Spacer()
+
+                            if isEnabled {
+                                let index = currentSlices.firstIndex(of: target) ?? 0
+
+                                Button(action: { viewModel.moveSlice(target, direction: -1) }) {
+                                    Image(systemName: "chevron.up")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(index == 0)
+
+                                Button(action: { viewModel.moveSlice(target, direction: 1) }) {
+                                    Image(systemName: "chevron.down")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(index == currentSlices.count - 1)
+                            }
+
+                            Toggle("", isOn: Binding(
+                                get: { isEnabled },
+                                set: { viewModel.toggleSlice(target, enable: $0) }
+                            ))
+                            .labelsHidden()
+                            .disabled(isEnabled && currentSlices.count <= 1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
+                        .cornerRadius(6)
+                    }
+                }
+                .padding(.trailing, 10)
+            }
+            .frame(maxHeight: .infinity)
+
+            HStack {
+                Text("\(currentSlices.count) / 8 slices enabled")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Spacer()
+
+                Button("Reset to Defaults") {
+                    preferences.setEnabledSlices(viewModel.selectedCategory.defaultTargetFormats, for: viewModel.selectedCategory)
+                }
+                .buttonStyle(.link)
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Pipelines
+
+    private var pipelinesTabView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Header
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Custom Conversion Pipelines")
+                    .font(.headline)
+                Text("File-based conversion presets in Application Support that appear on the lemon pie.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            // Toolbar Actions
+            FlowLayout(spacing: 6) {
+                Button(action: {
+                    viewModel.pipelineToEdit = nil
+                    viewModel.isShowingAddPipelineSheet = true
+                }) {
+                    Label("Add", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button(action: {
+                    viewModel.openPipelinesFolder()
+                }) {
+                    Label("Open Folder", systemImage: "folder")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open Pipelines folder in Finder")
+
+                Button(action: {
+                    viewModel.reloadPipelines()
+                }) {
+                    Label("Reload", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Reload presets from disk")
+
+                Button(action: {
+                    viewModel.backupNow()
+                }) {
+                    Label("Backup Now", systemImage: "arrow.down.doc")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Create full backup of pipelines and app settings")
+
+                Button(action: {
+                    viewModel.openBackupsFolder()
+                }) {
+                    Label("Backups", systemImage: "archivebox")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open Backups folder in Finder")
+            }
+
+            if let msg = viewModel.bannerMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundColor(.accentColor)
+                    .transition(.opacity)
+            }
+
+            let pipelinesList = preferences.pipelines
+
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(pipelinesList) { pipeline in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: pipeline.icon)
+                                .font(.system(size: 16))
+                                .frame(width: 24, height: 24)
+                                .foregroundColor(.accentColor)
+                                .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(pipeline.name)
+                                        .fontWeight(.medium)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Text(pipeline.id)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+
+                                if !pipeline.description.isEmpty {
+                                    Text(pipeline.description)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+
+                                // Step badge chain
+                                FlowLayout(spacing: 4) {
+                                    ForEach(Array(pipeline.steps.enumerated()), id: \.element.id) { idx, step in
+                                        Text(step.displayName)
+                                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.15))
+                                            .cornerRadius(4)
+
+                                        if idx < pipeline.steps.count - 1 {
+                                            Image(systemName: "arrow.right")
+                                                .font(.system(size: 8, weight: .bold))
+                                                .foregroundColor(.secondary)
+                                        }
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
+
+                            Spacer()
+
+                            Button(action: {
+                                viewModel.pipelineToEdit = pipeline
+                                viewModel.isShowingAddPipelineSheet = true
+                            }) {
+                                Image(systemName: "pencil")
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Edit Pipeline")
+
+                            Toggle("", isOn: Binding(
+                                get: { pipeline.isEnabled },
+                                set: { _ in viewModel.togglePipeline(pipeline) }
+                            ))
+                            .labelsHidden()
+
+                            Button(action: { viewModel.deletePipeline(pipeline) }) {
+                                Image(systemName: "trash")
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(pipelinesList.count <= 1)
+                        }
+                        .padding(10)
+                        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
+                        .cornerRadius(8)
+                    }
+                }
+                .padding(.trailing, 10)
+            }
+            .frame(maxHeight: .infinity)
+
+            HStack {
+                Text("\(pipelinesList.filter { $0.isEnabled }.count) / \(pipelinesList.count) pipelines active")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Spacer()
+
+                Button("Reset to Default Presets") {
+                    viewModel.resetPipelines()
+                }
+                .buttonStyle(.link)
+            }
+        }
+        .onAppear {
+            preferences.reloadPipelinesFromDisk()
+        }
+    }
+
+    // MARK: - Tab 4: Permissions
+
+    private var permissionsTabView: some View {
+        GeometryReader { proxy in
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(spacing: 16) {
+                    Spacer(minLength: 0)
+
+                    Image(systemName: viewModel.isAccessibilityTrusted ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 48, height: 48)
+                        .foregroundColor(viewModel.isAccessibilityTrusted ? .green : .orange)
+
+                    Text(viewModel.isAccessibilityTrusted ? "Accessibility Permission Granted" : "Accessibility Permission Needed")
+                        .font(.title3)
+                        .fontWeight(.semibold)
+
+                    Text("lemonin requires Accessibility permission to detect the Shift key and cursor position when you drag files in Finder, Desktop, or other apps.")
+                        .multilineTextAlignment(.center)
+                        .font(.body)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 24)
+
+                    FlowLayout(spacing: 10, alignment: .center) {
+                        if !viewModel.isAccessibilityTrusted {
+                            Button("Grant Permission") {
+                                viewModel.requestAccessibility()
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button("Open System Settings") {
+                                viewModel.openAccessibilitySettings()
+                            }
+                        }
+
+                        Button("Refresh Status") {
+                            viewModel.refreshAccessibilityStatus()
+                        }
+                    }
+                    .padding(.top, 8)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.trailing, 10)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+        }
+    }
+}
+
+private struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+    var alignment: HorizontalAlignment = .leading
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        computeRows(proposalWidth: proposal.width, subviews: subviews).totalSize
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = computeRows(proposalWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+
+        for row in result.rows {
+            let rowWidth = row.items.reduce(CGFloat.zero) { $0 + $1.size.width }
+                + spacing * CGFloat(max(0, row.items.count - 1))
+
+            let startX: CGFloat
+            switch alignment {
+            case .center:
+                startX = bounds.minX + (bounds.width - rowWidth) / 2
+            case .trailing:
+                startX = bounds.maxX - rowWidth
+            default:
+                startX = bounds.minX
+            }
+
+            var x = startX
+            for item in row.items {
+                let itemY = y + (row.height - item.size.height) / 2
+                item.subview.place(
+                    at: CGPoint(x: x, y: itemY),
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + spacing
+            }
+
+            y += row.height + spacing
+        }
+    }
+
+    private struct Row {
+        var items: [(subview: LayoutSubview, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(proposalWidth: CGFloat?, subviews: Subviews) -> (rows: [Row], totalSize: CGSize) {
+        let maxWidth: CGFloat
+        if let proposalWidth, proposalWidth.isFinite {
+            maxWidth = proposalWidth
+        } else {
+            maxWidth = .infinity
+        }
+
+        var rows: [Row] = []
+        var currentRow = Row()
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            let neededWidth = currentRow.items.isEmpty ? size.width : currentRow.width + spacing + size.width
+
+            if !currentRow.items.isEmpty && neededWidth > maxWidth {
+                rows.append(currentRow)
+                currentRow = Row()
+            }
+
+            if !currentRow.items.isEmpty {
+                currentRow.width += spacing
+            }
+            currentRow.items.append((subview: subview, size: size))
+            currentRow.width += size.width
+            currentRow.height = max(currentRow.height, size.height)
+        }
+
+        if !currentRow.items.isEmpty {
+            rows.append(currentRow)
+        }
+
+        let totalHeight = rows.reduce(CGFloat.zero) { $0 + $1.height }
+            + spacing * CGFloat(max(0, rows.count - 1))
+        let maxRowWidth = rows.map(\.width).max() ?? 0
+
+        return (rows: rows, totalSize: CGSize(width: maxRowWidth, height: totalHeight))
+    }
+}
+

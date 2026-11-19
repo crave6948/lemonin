@@ -1,0 +1,25 @@
+import AppKit
+import Foundation
+import LemoninCore
+
+let app = NSApplication.shared
+let delegate = AppDelegate.shared
+app.delegate = delegate
+
+var dragMonitor: GlobalDragMonitor?
+var menuBarController: MenuBarController?
+
+delegate.onDidFinishLaunching = { @MainActor in
+    let menuBar = MenuBarController()
+    menuBarController = menuBar
+
+    let monitor = GlobalDragMonitor()
+    monitor.start()
+    dragMonitor = monitor
+    print("🍋 lemonin Menu Bar & Global drag monitor started.")
+}
+delegate.onWillTerminate = { @MainActor in
+    dragMonitor?.stop()
+}
+
+_ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
