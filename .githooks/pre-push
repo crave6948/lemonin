@@ -1,0 +1,18 @@
+#!/bin/sh
+# Block accidental direct pushes to main (useful on GitHub Free private repos without branch protection).
+# To intentionally override as a human owner: ALLOW_MAIN_PUSH=1 git push origin main
+
+if [ "${ALLOW_MAIN_PUSH:-0}" = "1" ]; then
+  exit 0
+fi
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] || [ "$local_ref" = "refs/heads/main" ]; then
+    echo "Blocked: Direct push to 'main' is disabled." >&2
+    echo "Please push to a feature branch (e.g. feat/<slug>, fix/<slug>) and open a Pull Request." >&2
+    echo "(Human override: ALLOW_MAIN_PUSH=1 git push ...)" >&2
+    exit 1
+  fi
+done
+
+exit 0
