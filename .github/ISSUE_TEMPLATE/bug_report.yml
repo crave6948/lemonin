@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a bug or conversion failure in lemonin
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting an issue with lemonin!
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+      placeholder: Tell us what went wrong...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe the steps to reproduce this behavior (e.g., file type dragged, target format selected, Shift-drag gesture).
+      placeholder: |
+        1. Dragged a .png file from Finder
+        2. Held Shift and opened pie menu
+        3. Selected WebP conversion
+        4. Error or unexpected behavior observed
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: macOS version and lemonin app build/version.
+      placeholder: macOS Sequoia 15.1, lemonin v0.1.0

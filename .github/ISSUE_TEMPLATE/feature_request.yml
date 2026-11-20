@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest an idea or new feature for lemonin
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for suggesting improvements to lemonin!
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What would you like to add or improve?
+      placeholder: Describe the feature or improvement...
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case
+      description: Why would this be useful? Who benefits from it?
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Notes
+      description: Any mockups, UI ideas, target formats (e.g. AVIF, SVG), or context.
