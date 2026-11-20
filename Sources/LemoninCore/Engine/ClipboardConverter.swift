@@ -76,30 +76,69 @@ public final class ClipboardConverter: Sendable {
         clipboardManager.readContent()
     }
 
-    /// Returns the target formats available for current clipboard content.
+    /// Returns the target formats available for current clipboard content,
+    /// filtered and ordered by the user's enabled slices in `AppPreferences`.
     public func availableTargets(for content: ClipboardContent? = nil) -> [TargetFormat] {
         let resolvedContent = content ?? inspectContent()
         switch resolvedContent {
         case .fileURLs(let urls):
             guard !urls.isEmpty else { return [] }
             if urls.count == 1 {
-                return engine.availableTargets(for: urls[0])
+                let sourceURL = urls[0]
+                let category = SourceCategory.from(url: sourceURL)
+                let currentExt = sourceURL.pathExtension.lowercased()
+                return preferences.enabledSlices(for: category).filter { target in
+                    !target.matches(fileExtension: currentExt) &&
+                    engine.canConvert(from: sourceURL, to: target)
+                }
             } else {
                 let allImagesOrPDF = urls.allSatisfy { url in
                     let cat = SourceCategory.from(url: url)
                     return cat == .image || cat == .pdf
                 }
-                if allImagesOrPDF {
-                    return [.pdf, .webp, .jpeg, .png, .tiff, .heic]
+                guard allImagesOrPDF else { return [] }
+
+                let categories = Set(urls.map { SourceCategory.from(url: $0) })
+                let hasImage = categories.contains(.image)
+                let hasPDF = categories.contains(.pdf)
+
+                if hasImage && !hasPDF {
+                    return preferences.enabledSlices(for: .image).filter { target in
+                        if target == .pdf {
+                            return true
+                        }
+                        return !urls.allSatisfy { target.matches(fileExtension: $0.pathExtension.lowercased()) } &&
+                            urls.allSatisfy { engine.canConvert(from: $0, to: target) }
+                    }
+                } else if hasPDF && !hasImage {
+                    let imageTargets = preferences.enabledSlices(for: .pdf).filter { target in
+                        urls.allSatisfy { engine.canConvert(from: $0, to: target) }
+                    }
+                    return [.pdf] + imageTargets
+                } else {
+                    let pdfEnabledSet = Set(preferences.enabledSlices(for: .pdf))
+                    return preferences.enabledSlices(for: .image).filter { target in
+                        if target == .pdf {
+                            return true
+                        }
+                        return pdfEnabledSet.contains(target) &&
+                            !urls.allSatisfy { target.matches(fileExtension: $0.pathExtension.lowercased()) } &&
+                            urls.allSatisfy { engine.canConvert(from: $0, to: target) }
+                    }
                 }
-                return []
             }
         case .rawImageData(let data):
             guard !data.isEmpty else { return [] }
-            return [.png, .jpeg, .webp, .pdf, .heic, .tiff]
+            let syntheticImageURL = URL(fileURLWithPath: "/tmp/clipboard.png")
+            return preferences.enabledSlices(for: .image).filter { target in
+                engine.canConvert(from: syntheticImageURL, to: target)
+            }
         case .plainText(let text):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-            return [.txt, .md, .pdf]
+            let syntheticTextURL = URL(fileURLWithPath: "/tmp/clipboard.txt")
+            return preferences.enabledSlices(for: .text).filter { target in
+                engine.canConvert(from: syntheticTextURL, to: target)
+            }
         case .empty:
             return []
         }
