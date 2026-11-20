@@ -26,8 +26,32 @@ public final class ConversionHistoryManager: ObservableObject {
     }
 
     /// Records a conversion using source and output URLs.
-    public func record(sourceURL: URL, outputURL: URL) {
-        let item = ConversionHistoryItem(sourceURL: sourceURL, outputURL: outputURL)
+    public func record(
+        sourceURL: URL,
+        outputURL: URL,
+        conversionKind: ConversionHistoryKind? = nil
+    ) {
+        let item = ConversionHistoryItem(
+            sourceURL: sourceURL,
+            outputURL: outputURL,
+            conversionKind: conversionKind
+        )
+        record(item)
+    }
+
+    /// Records a conversion using multiple source URLs or an explicit source name (e.g. ephemeral sources).
+    public func record(
+        sourceURLs: [URL],
+        sourceName: String? = nil,
+        outputURL: URL,
+        conversionKind: ConversionHistoryKind? = nil
+    ) {
+        let item = ConversionHistoryItem(
+            sourceURLs: sourceURLs,
+            sourceName: sourceName,
+            outputURL: outputURL,
+            conversionKind: conversionKind
+        )
         record(item)
     }
 

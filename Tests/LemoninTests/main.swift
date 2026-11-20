@@ -78,8 +78,8 @@ final class LemoninTestRunner {
             try await ExpandFormatSupportTests.runAll()
         }
 
-        runSuite("RecentHistory") {
-            try RecentHistoryTests.runAll()
+        await runAsyncSuite("RecentHistory") {
+            try await RecentHistoryTests.runAll()
         }
 
         await runAsyncSuite("TextConversion") {
