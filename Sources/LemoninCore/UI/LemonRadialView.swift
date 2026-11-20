@@ -31,6 +31,11 @@ public struct LemonRadialView: View {
         return []
     }
 
+    /// Returns the precomputed center-hub preview snippet for dragged text, if non-empty.
+    public var centerHubPreviewText: String? {
+        previewText
+    }
+
     private static func nonEmptyPreviewSnippet(for text: String?, maxLength: Int = 18) -> String? {
         guard let text else { return nil }
         let limit = max(1, maxLength)
@@ -50,7 +55,7 @@ public struct LemonRadialView: View {
         }
 
         guard let startScalar = firstNonWhitespace else {
-            return nil
+            return leadingScanned >= 1024 ? "Text" : nil
         }
 
         var collapsed = String.UnicodeScalarView()

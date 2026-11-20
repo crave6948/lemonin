@@ -214,6 +214,12 @@ struct TextConversionTests {
         assert(LemonRadialView.previewSnippet(for: "\n\n   Hello   World\tFrom Lemonin   \nSecond line") == "Hello World From L…")
         assert(LemonRadialView.previewSnippet(for: "Short text") == "Short text")
         assert(LemonRadialView.previewSnippet(for: "   \n  ") == "Text")
+
+        let longLeadingWhitespaceText = String(repeating: " ", count: 1050) + "Hello"
+        let longWhitespaceRadial = LemonRadialView(items: [.format(.txt)], sourceText: longLeadingWhitespaceText)
+        assert(longWhitespaceRadial.centerHubPreviewText == "Text", "Non-empty text with >1024 leading whitespace scalars must fall back to 'Text', not nil")
+        let emptyWhitespaceRadial = LemonRadialView(items: [.format(.txt)], sourceText: "   \n  ")
+        assert(emptyWhitespaceRadial.centerHubPreviewText == nil)
     }
 
     // MARK: - 3. DragTargetView Text Drops, Pasteboard Reading & Operation Mask
@@ -836,7 +842,17 @@ struct TextConversionTests {
             assert(FileManager.default.fileExists(atPath: exit15Marker.path), "onErrorCommand must trigger on exit 15")
         }
 
-        // 14. Quote-embedded placeholder detection & runtime rejection (including Round 2 bypasses)
+        // 14. Quote-embedded placeholder detection & runtime rejection (Round 2 & Round 3 bypasses + env indirection)
+        let execSubstituted = resolveCommandPlaceholdersForExecution(
+            in: "cp {input} {output} --name '{filename}' --ext \"{ext}\" --dir {dir} --text \"{text}\" '{text}' {text}",
+            arguments: "--flag {input}",
+            hasResolvedText: true
+        )
+        assert(
+            execSubstituted == "cp \"$LEMONIN_INPUT\" \"$LEMONIN_OUTPUT\" --name \"$LEMONIN_FILENAME\" --ext \"$LEMONIN_EXT\" --dir \"$LEMONIN_DIR\" --text \"$LEMONIN_TEXT\" \"$LEMONIN_TEXT\" \"$LEMONIN_TEXT\" --flag \"$LEMONIN_INPUT\"",
+            "Execution placeholder substitution must use runtime env indirection: \(execSubstituted)"
+        )
+
         assert(findQuoteEmbeddedPlaceholder(in: "echo \"Summary: {text}\"") == "{text}")
         assert(findQuoteEmbeddedPlaceholder(in: "printf '{\"text\":\"{text}\"}'") == "{text}")
         assert(findQuoteEmbeddedPlaceholder(in: "echo 'Failed {input}' >> error.log") == "{input}")
@@ -847,7 +863,23 @@ struct TextConversionTests {
         assert(findQuoteEmbeddedPlaceholder(in: #"echo a\"{text}""#) == "{text}")
         assert(findQuoteEmbeddedPlaceholder(in: #"echo a\'{text}'"#) == "{text}")
         assert(findQuoteEmbeddedPlaceholder(in: #"echo \{text}"#) == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "cat <<EOF\n{text}\nEOF") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "# Don't fail on empty input\necho 'Summary: {text}'") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "# {text}\necho hi") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: #"echo "$(echo '"' \' ) {text}""#) == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo \"\u{0301} {text}\"") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo $'\u{0301} {text}'") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: #"echo "${undef:-"{text}"}""#) == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo $\\\n{text}") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo $\\\n'{text}'") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo $\\\n\"{text}\"") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: #"echo "${undef:-'} {text}""#) == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: #"echo "`echo '` {text}""#) == "{text}")
         assert(findQuoteEmbeddedPlaceholder(in: "printf '%s' \"{text}\" {arguments}") == nil)
+        assert(findQuoteEmbeddedPlaceholder(in: "# Don't fail on empty input\nprintf '%s' {text}") == nil)
+        assert(findQuoteEmbeddedPlaceholder(in: #"printf '%s|%s' "$(echo '"' \' )" {text}"#) == nil)
+        assert(findQuoteEmbeddedPlaceholder(in: #"printf '%s' "${undef:-"ok"}" {text}"#) == nil)
+        assert(findQuoteEmbeddedPlaceholder(in: "printf '%s' \"e\u{0301}\" {text}") == nil)
 
         // Ensure resolveCommandPlaceholders never strips escaped quotes like \"{text}"
         let safeResolve = resolveCommandPlaceholders(
@@ -871,7 +903,14 @@ struct TextConversionTests {
             ("echo ${text}", ""),
             (#"echo a\"{text}""#, ""),
             (#"echo a\'{text}'"#, ""),
-            (#"echo \{text}"#, "")
+            (#"echo \{text}"#, ""),
+            ("cat <<EOF\n{text}\nEOF", ""),
+            ("# Don't fail on empty input\necho 'Summary: {text}'", ""),
+            (#"echo "$(echo '"' \' ) {text}""#, ""),
+            ("echo \"\u{0301} {text}\"", ""),
+            ("echo $'\u{0301} {text}'", ""),
+            (#"echo "${undef:-"{text}"}""#, ""),
+            ("echo $\\\n{text}", "")
         ]
         for (unsafeCmd, unsafeArgs) in unsafeCases {
             let unsafePipeline = ConversionPipeline(
@@ -888,6 +927,43 @@ struct TextConversionTests {
             } catch PipelineError.stepFailed(_, _, let reason) {
                 assert(reason.contains("cannot be embedded inside a quoted string"), "Unexpected reason: \(reason)")
             }
+        }
+
+        // Verify safe templates with comments/nested expansions execute end-to-end with malicious text via env indirection
+        let safeComplexPipeline = ConversionPipeline(
+            name: "Safe Complex With Comment And Nested Expansion",
+            supportedSources: [.text],
+            steps: [
+                .runCommand(config: CommandStepConfig(
+                    command: "# Don't evaluate untrusted text\nprintf '%s|%s' \"${undef:-\"ok\"}\" {text}",
+                    outputMode: .stdoutText
+                ))
+            ]
+        )
+        let safeComplexRes = try await engine.execute(
+            pipeline: safeComplexPipeline,
+            sourceURL: stagedMalicious.fileURL,
+            destinationFolder: persistentOut,
+            isSourcePersistent: false
+        )
+        assert(safeComplexRes.producedText == "ok|\(maliciousText)")
+
+        // Verify onErrorCommand uses runtime env indirection safely with malicious text
+        let onErrorTextMarker = tempDir.appendingPathComponent("onerror_text_marker.txt")
+        let onErrorIndirectionPipeline = ConversionPipeline(
+            name: "OnError Env Indirection",
+            steps: [.runCommand(config: CommandStepConfig(
+                command: "exit 7",
+                onErrorCommand: "printf '%s' {text} > \(shellEscape(onErrorTextMarker.path))",
+                outputMode: .none
+            ))]
+        )
+        do {
+            _ = try await engine.execute(pipeline: onErrorIndirectionPipeline, sourceURL: stagedMalicious.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
+            fatalError("Expected failure from exit 7")
+        } catch PipelineError.stepFailed {
+            let recorded = try String(contentsOf: onErrorTextMarker, encoding: .utf8)
+            assert(recorded == maliciousText, "onErrorCommand must preserve untrusted text safely via env indirection")
         }
 
         // 15. Strict .stdoutText validation (reject invalid UTF-8, NUL bytes, and newline-only stdout)
@@ -957,10 +1033,16 @@ struct TextConversionTests {
             assert(reason.contains("directory"))
         }
 
-        // 17. $LEMONIN_TEXT hygiene, explicit >128 KB rejection, UTF-16 BOM decoding & ephemeral {dir} fallback
-        setenv("LEMONIN_TEXT", "stale_parent_secret", 1)
-        assert(makeEnvironmentWithInjectedPath()["LEMONIN_TEXT"] == nil, "makeEnvironmentWithInjectedPath must scrub inherited LEMONIN_TEXT")
-        unsetenv("LEMONIN_TEXT")
+        // 17. LEMONIN_* env hygiene, explicit >128 KB rejection, UTF-16 BOM decoding & ephemeral {dir} fallback
+        let lemoninEnvKeys = ["LEMONIN_INPUT", "LEMONIN_OUTPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_DIR", "LEMONIN_TEXT"]
+        for key in lemoninEnvKeys {
+            setenv(key, "stale_parent_secret", 1)
+        }
+        let scrubbedEnv = makeEnvironmentWithInjectedPath()
+        for key in lemoninEnvKeys {
+            assert(scrubbedEnv[key] == nil, "makeEnvironmentWithInjectedPath must scrub inherited \(key)")
+            unsetenv(key)
+        }
 
         let envOnlyPipeline = ConversionPipeline(
             name: "Explicit Env Only",
@@ -1103,6 +1185,15 @@ struct TextConversionTests {
         assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo a\"{text}""#).isValid)
         assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo a\'{text}'"#).isValid)
         assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo \{text}"#).isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo ${arguments}{text}").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("cat <<EOF\n{text}\nEOF").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("# Don't fail on empty input\necho 'Summary: {text}'").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo "$(echo '"' \' ) {text}""#).isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo \"\u{0301} {text}\"").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo $'\u{0301} {text}'").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo "${undef:-"{text}"}""#).isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo $\\\n{text}").isValid)
+        assert(PipelineBuilderHelper.validateCommandTemplate("# Don't fail on empty input\nprintf '%s' {text}").isValid)
 
         let pdfClipboardSteps = PipelineBuilderHelper.normalizeSimpleModeSteps([
             .convert(target: .pdf, saveOutput: true),

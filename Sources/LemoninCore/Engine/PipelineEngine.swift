@@ -185,13 +185,25 @@ public struct PipelineEngine: Sendable {
                 }
 
             case .runCommand(let config):
-                let artifactTokens = ["{input}", "{text}", "{filename}", "{ext}", "$LEMONIN_TEXT", "${LEMONIN_TEXT}"]
+                let trimmedCommand = config.command.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedArgs = config.customArguments.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedOnError = config.onErrorCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+                let expandedCommand = expandCommandArguments(in: trimmedCommand, arguments: trimmedArgs)
+                let expandedOnError = trimmedOnError.isEmpty ? "" : expandCommandArguments(in: trimmedOnError, arguments: trimmedArgs)
+
+                let artifactTokens = [
+                    "{input}", "{text}", "{filename}", "{ext}",
+                    "LEMONIN_INPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_TEXT"
+                ]
                 let templatesToInspect = [
-                    config.command,
-                    config.customArguments,
+                    trimmedCommand,
+                    trimmedArgs,
+                    expandedCommand,
                     config.expectedOutputPath ?? "",
                     config.workingDirectory ?? "",
-                    config.onErrorCommand ?? ""
+                    trimmedOnError,
+                    expandedOnError
                 ]
                 if !hasActiveArtifact,
                    templatesToInspect.contains(where: { tmpl in artifactTokens.contains(where: { tmpl.contains($0) }) }) {
@@ -202,16 +214,7 @@ public struct PipelineEngine: Sendable {
                     )
                 }
 
-                let expandedCommand = expandCommandArguments(in: config.command, arguments: config.customArguments)
-                let expandedOnError: String
-                if let onErr = config.onErrorCommand,
-                   !onErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    expandedOnError = expandCommandArguments(in: onErr, arguments: config.customArguments)
-                } else {
-                    expandedOnError = ""
-                }
-
-                for templateToCheck in [expandedCommand, config.customArguments, expandedOnError] {
+                for templateToCheck in [expandedCommand, trimmedArgs, expandedOnError] {
                     if let embedded = findQuoteEmbeddedPlaceholder(in: templateToCheck) {
                         throw PipelineError.stepFailed(
                             stepIndex: index,
@@ -221,19 +224,16 @@ public struct PipelineEngine: Sendable {
                     }
                 }
 
-                var env = makeEnvironmentWithInjectedPath()
+                let baseEnv = makeEnvironmentWithInjectedPath()
                 let shell = pipeline.shellInterpreter.isEmpty ? "/bin/zsh" : pipeline.shellInterpreter
 
                 // Never point {dir} or default workingDirectory at ephemeral temp directories
                 let effectiveDirURL = isCurrentPersistent ? currentURL.deletingLastPathComponent() : persistentFolder
 
                 // Load text for {text} and/or LEMONIN_TEXT safely
-                let usesTextPlaceholder = config.command.contains("{text}")
-                    || config.customArguments.contains("{text}")
-                    || (config.onErrorCommand?.contains("{text}") ?? false)
-                let usesLemoninTextEnv = [config.command, config.customArguments, config.onErrorCommand ?? ""].contains { tmpl in
-                    tmpl.contains("$LEMONIN_TEXT") || tmpl.contains("${LEMONIN_TEXT}")
-                }
+                let textCheckTemplates = [trimmedCommand, trimmedArgs, expandedCommand, trimmedOnError, expandedOnError]
+                let usesTextPlaceholder = textCheckTemplates.contains { $0.contains("{text}") }
+                let usesLemoninTextEnv = textCheckTemplates.contains { $0.contains("LEMONIN_TEXT") }
 
                 var resolvedText: String? = nil
                 if usesTextPlaceholder || usesLemoninTextEnv {
@@ -244,18 +244,14 @@ public struct PipelineEngine: Sendable {
                             underlyingReason: "Cannot resolve {text}: no active artifact exists."
                         )
                     }
-                    let loadedText = try loadCommandText(
+                    resolvedText = try loadCommandText(
                         from: currentURL,
                         stepIndex: index,
                         stepDescription: step.displayName
                     )
-                    if usesTextPlaceholder {
-                        resolvedText = loadedText
-                    }
-                    env["LEMONIN_TEXT"] = loadedText
                 } else if hasActiveArtifact && SourceCategory.from(url: currentURL) == .text {
                     if let optionalText = try? loadOptionalEnvText(from: currentURL) {
-                        env["LEMONIN_TEXT"] = optionalText
+                        resolvedText = optionalText
                     }
                 }
 
@@ -291,27 +287,30 @@ public struct PipelineEngine: Sendable {
                             expectedFileURL = workDirURL.appendingPathComponent(resolvedExpectedPath)
                         }
 
-                        let resolvedCmd = resolveCommandPlaceholders(
-                            in: config.command,
+                        let stepEnv = makeStepExecutionEnvironment(
+                            base: baseEnv,
+                            hasActiveArtifact: hasActiveArtifact,
                             currentURL: currentURL,
                             outputURL: expectedFileURL,
-                            arguments: config.customArguments,
-                            directoryURL: effectiveDirURL,
+                            effectiveDirURL: effectiveDirURL,
                             resolvedText: resolvedText
+                        )
+
+                        let resolvedCmd = resolveCommandPlaceholdersForExecution(
+                            in: trimmedCommand,
+                            arguments: trimmedArgs,
+                            hasResolvedText: resolvedText != nil
                         )
 
                         let procResult = try await executeShellCommandStep(
                             interpreter: shell,
                             command: resolvedCmd,
                             workingDirectory: workDirURL,
-                            environment: env,
+                            environment: stepEnv,
                             captureStdout: false,
-                            onErrorCommand: config.onErrorCommand,
-                            currentURL: currentURL,
-                            outputURL: expectedFileURL,
-                            customArguments: config.customArguments,
-                            effectiveDirURL: effectiveDirURL,
-                            resolvedText: resolvedText,
+                            onErrorCommand: trimmedOnError.isEmpty ? nil : trimmedOnError,
+                            customArguments: trimmedArgs,
+                            hasResolvedText: resolvedText != nil,
                             stepIndex: index,
                             stepDescription: step.displayName
                         )
@@ -379,27 +378,30 @@ public struct PipelineEngine: Sendable {
                             effectiveDirURL: effectiveDirURL
                         )
 
-                        let resolvedCmd = resolveCommandPlaceholders(
-                            in: config.command,
+                        let stepEnv = makeStepExecutionEnvironment(
+                            base: baseEnv,
+                            hasActiveArtifact: hasActiveArtifact,
                             currentURL: currentURL,
                             outputURL: tempOutputURL,
-                            arguments: config.customArguments,
-                            directoryURL: effectiveDirURL,
+                            effectiveDirURL: effectiveDirURL,
                             resolvedText: resolvedText
+                        )
+
+                        let resolvedCmd = resolveCommandPlaceholdersForExecution(
+                            in: trimmedCommand,
+                            arguments: trimmedArgs,
+                            hasResolvedText: resolvedText != nil
                         )
 
                         _ = try await executeShellCommandStep(
                             interpreter: shell,
                             command: resolvedCmd,
                             workingDirectory: workDirURL,
-                            environment: env,
+                            environment: stepEnv,
                             captureStdout: false,
-                            onErrorCommand: config.onErrorCommand,
-                            currentURL: currentURL,
-                            outputURL: tempOutputURL,
-                            customArguments: config.customArguments,
-                            effectiveDirURL: effectiveDirURL,
-                            resolvedText: resolvedText,
+                            onErrorCommand: trimmedOnError.isEmpty ? nil : trimmedOnError,
+                            customArguments: trimmedArgs,
+                            hasResolvedText: resolvedText != nil,
                             stepIndex: index,
                             stepDescription: step.displayName
                         )
@@ -445,27 +447,30 @@ public struct PipelineEngine: Sendable {
                         effectiveDirURL: effectiveDirURL
                     )
 
-                    let resolvedCmd = resolveCommandPlaceholders(
-                        in: config.command,
+                    let stepEnv = makeStepExecutionEnvironment(
+                        base: baseEnv,
+                        hasActiveArtifact: hasActiveArtifact,
                         currentURL: currentURL,
                         outputURL: currentURL,
-                        arguments: config.customArguments,
-                        directoryURL: effectiveDirURL,
+                        effectiveDirURL: effectiveDirURL,
                         resolvedText: resolvedText
+                    )
+
+                    let resolvedCmd = resolveCommandPlaceholdersForExecution(
+                        in: trimmedCommand,
+                        arguments: trimmedArgs,
+                        hasResolvedText: resolvedText != nil
                     )
 
                     let procResult = try await executeShellCommandStep(
                         interpreter: shell,
                         command: resolvedCmd,
                         workingDirectory: workDirURL,
-                        environment: env,
+                        environment: stepEnv,
                         captureStdout: true,
-                        onErrorCommand: config.onErrorCommand,
-                        currentURL: currentURL,
-                        outputURL: currentURL,
-                        customArguments: config.customArguments,
-                        effectiveDirURL: effectiveDirURL,
-                        resolvedText: resolvedText,
+                        onErrorCommand: trimmedOnError.isEmpty ? nil : trimmedOnError,
+                        customArguments: trimmedArgs,
+                        hasResolvedText: resolvedText != nil,
                         stepIndex: index,
                         stepDescription: step.displayName
                     )
@@ -556,27 +561,30 @@ public struct PipelineEngine: Sendable {
                         effectiveDirURL: effectiveDirURL
                     )
 
-                    let resolvedCmd = resolveCommandPlaceholders(
-                        in: config.command,
+                    let stepEnv = makeStepExecutionEnvironment(
+                        base: baseEnv,
+                        hasActiveArtifact: hasActiveArtifact,
                         currentURL: currentURL,
                         outputURL: currentURL,
-                        arguments: config.customArguments,
-                        directoryURL: effectiveDirURL,
+                        effectiveDirURL: effectiveDirURL,
                         resolvedText: resolvedText
+                    )
+
+                    let resolvedCmd = resolveCommandPlaceholdersForExecution(
+                        in: trimmedCommand,
+                        arguments: trimmedArgs,
+                        hasResolvedText: resolvedText != nil
                     )
 
                     _ = try await executeShellCommandStep(
                         interpreter: shell,
                         command: resolvedCmd,
                         workingDirectory: workDirURL,
-                        environment: env,
+                        environment: stepEnv,
                         captureStdout: false,
-                        onErrorCommand: config.onErrorCommand,
-                        currentURL: currentURL,
-                        outputURL: currentURL,
-                        customArguments: config.customArguments,
-                        effectiveDirURL: effectiveDirURL,
-                        resolvedText: resolvedText,
+                        onErrorCommand: trimmedOnError.isEmpty ? nil : trimmedOnError,
+                        customArguments: trimmedArgs,
+                        hasResolvedText: resolvedText != nil,
                         stepIndex: index,
                         stepDescription: step.displayName
                     )
@@ -688,6 +696,34 @@ public struct PipelineEngine: Sendable {
         return TextConverter.decodeStrictText(from: data)
     }
 
+    private func makeStepExecutionEnvironment(
+        base: [String: String],
+        hasActiveArtifact: Bool,
+        currentURL: URL,
+        outputURL: URL,
+        effectiveDirURL: URL,
+        resolvedText: String?
+    ) -> [String: String] {
+        var env = base
+        if hasActiveArtifact {
+            env["LEMONIN_INPUT"] = currentURL.path
+            env["LEMONIN_FILENAME"] = currentURL.deletingPathExtension().lastPathComponent
+            env["LEMONIN_EXT"] = currentURL.pathExtension
+        } else {
+            env.removeValue(forKey: "LEMONIN_INPUT")
+            env.removeValue(forKey: "LEMONIN_FILENAME")
+            env.removeValue(forKey: "LEMONIN_EXT")
+        }
+        env["LEMONIN_OUTPUT"] = outputURL.path
+        env["LEMONIN_DIR"] = effectiveDirURL.path
+        if let resolvedText {
+            env["LEMONIN_TEXT"] = resolvedText
+        } else {
+            env.removeValue(forKey: "LEMONIN_TEXT")
+        }
+        return env
+    }
+
     private func executeShellCommandStep(
         interpreter: String,
         command: String,
@@ -695,11 +731,8 @@ public struct PipelineEngine: Sendable {
         environment: [String: String],
         captureStdout: Bool,
         onErrorCommand: String?,
-        currentURL: URL,
-        outputURL: URL,
         customArguments: String,
-        effectiveDirURL: URL,
-        resolvedText: String?,
+        hasResolvedText: Bool,
         stepIndex: Int,
         stepDescription: String
     ) async throws -> ShellProcessResult {
@@ -715,13 +748,10 @@ public struct PipelineEngine: Sendable {
             if procResult.exitCode != 0 {
                 if let onErr = onErrorCommand,
                    !onErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let resolvedOnErr = resolveCommandPlaceholders(
+                    let resolvedOnErr = resolveCommandPlaceholdersForExecution(
                         in: onErr,
-                        currentURL: currentURL,
-                        outputURL: outputURL,
                         arguments: customArguments,
-                        directoryURL: effectiveDirURL,
-                        resolvedText: resolvedText
+                        hasResolvedText: hasResolvedText
                     )
                     _ = try? await runShellProcessDetailed(
                         interpreter: interpreter,
@@ -853,209 +883,409 @@ public func expandCommandArguments(in template: String, arguments: String) -> St
     return template
 }
 
+private enum ScanContext {
+    case singleQuoted
+    case ansiCSingleQuoted
+    case doubleQuoted
+    case backtick
+    case commandSub
+    case paramExpansion(inDoubleQuotes: Bool)
+}
+
+private let commandPlaceholderTokens: [(token: String, scalars: [UnicodeScalar])] = [
+    "{input}", "{output}", "{filename}", "{ext}", "{dir}", "{text}"
+].map { ($0, Array($0.unicodeScalars)) }
+
+private func startsWithScalars(_ scalars: [UnicodeScalar], at index: Int, prefix: [UnicodeScalar]) -> Bool {
+    guard index >= 0, index + prefix.count <= scalars.count else { return false }
+    for offset in 0..<prefix.count where scalars[index + offset] != prefix[offset] {
+        return false
+    }
+    return true
+}
+
+private func matchCommandPlaceholder(in scalars: [UnicodeScalar], at index: Int) -> (token: String, count: Int)? {
+    guard index < scalars.count, scalars[index] == "{" else { return nil }
+    for (token, tokenScalars) in commandPlaceholderTokens where startsWithScalars(scalars, at: index, prefix: tokenScalars) {
+        return (token, tokenScalars.count)
+    }
+    return nil
+}
+
+private func matchQuotedCommandPlaceholder(in scalars: [UnicodeScalar], at index: Int, quote: UnicodeScalar) -> (token: String, count: Int)? {
+    guard index + 2 < scalars.count, scalars[index] == quote else { return nil }
+    guard let match = matchCommandPlaceholder(in: scalars, at: index + 1) else { return nil }
+    let closeIndex = index + 1 + match.count
+    guard closeIndex < scalars.count, scalars[closeIndex] == quote else { return nil }
+    return (match.token, match.count + 2)
+}
+
+private func skipLineContinuations(in scalars: [UnicodeScalar], from start: Int) -> Int {
+    var j = start
+    while j + 1 < scalars.count, scalars[j] == "\\" {
+        let next = scalars[j + 1]
+        if next == "\r" {
+            j += (j + 2 < scalars.count && scalars[j + 2] == "\n") ? 3 : 2
+        } else if next == "\n" {
+            j += 2
+        } else {
+            break
+        }
+    }
+    return j
+}
+
+private func isCommentWordBoundary(_ scalar: UnicodeScalar) -> Bool {
+    switch scalar {
+    case " ", "\t", "\n", "\r", ";", "&", "|", "(", ")", "<", ">":
+        return true
+    default:
+        return false
+    }
+}
+
+private func isPrecededByCommentBoundary(in scalars: [UnicodeScalar], at index: Int) -> Bool {
+    var k = index - 1
+    while k >= 1 {
+        if (scalars[k] == "\n" || scalars[k] == "\r") && scalars[k - 1] == "\\" {
+            k -= 2
+        } else if k >= 2 && scalars[k] == "\n" && scalars[k - 1] == "\r" && scalars[k - 2] == "\\" {
+            k -= 3
+        } else {
+            break
+        }
+    }
+    return k < 0 || isCommentWordBoundary(scalars[k])
+}
+
 private func scanCommandTemplate(
     _ template: String,
     replacements: [String: String]
 ) -> (resolved: String, quoteEmbeddedPlaceholder: String?) {
-    let placeholders = ["{input}", "{output}", "{filename}", "{ext}", "{dir}", "{text}"]
-    enum QuoteState {
-        case unquoted
-        case singleQuoted
-        case ansiCSingleQuoted
-        case doubleQuoted
+    let scalars = Array(template.unicodeScalars)
+    let count = scalars.count
+
+    var result = String.UnicodeScalarView()
+    result.reserveCapacity(count)
+
+    var stack: [ScanContext] = []
+    var inHeredoc = false
+    var i = 0
+
+    func handleBackslash(at index: Int, allowLineContinuationSkip: Bool) -> (nextIndex: Int, embedded: String?) {
+        let afterCont = allowLineContinuationSkip ? skipLineContinuations(in: scalars, from: index) : index
+        var candidates = [index + 1]
+        if allowLineContinuationSkip && afterCont != index + 1 {
+            candidates.append(afterCont)
+        }
+        for idx in candidates {
+            if let match = matchCommandPlaceholder(in: scalars, at: idx)
+                ?? matchQuotedCommandPlaceholder(in: scalars, at: idx, quote: "'")
+                ?? matchQuotedCommandPlaceholder(in: scalars, at: idx, quote: "\"") {
+                return (index, match.token)
+            }
+        }
+        if allowLineContinuationSkip && afterCont > index {
+            result.append(contentsOf: scalars[index..<afterCont])
+            return (afterCont, nil)
+        }
+        if index + 1 < count {
+            result.append(scalars[index])
+            result.append(scalars[index + 1])
+            return (index + 2, nil)
+        }
+        result.append(scalars[index])
+        return (index + 1, nil)
     }
 
-    var result = ""
-    result.reserveCapacity(template.count)
+    func handleDollar(at index: Int, allowDollarQuotes: Bool) -> (nextIndex: Int, embedded: String?) {
+        let afterDollar = skipLineContinuations(in: scalars, from: index + 1)
+        if let match = matchCommandPlaceholder(in: scalars, at: afterDollar)
+            ?? matchQuotedCommandPlaceholder(in: scalars, at: afterDollar, quote: "'")
+            ?? matchQuotedCommandPlaceholder(in: scalars, at: afterDollar, quote: "\"") {
+            return (index, match.token)
+        }
+        if afterDollar < count {
+            let target = scalars[afterDollar]
+            if allowDollarQuotes && target == "'" {
+                result.append(contentsOf: scalars[index...afterDollar])
+                stack.append(.ansiCSingleQuoted)
+                return (afterDollar + 1, nil)
+            }
+            if allowDollarQuotes && target == "\"" {
+                result.append(contentsOf: scalars[index...afterDollar])
+                stack.append(.doubleQuoted)
+                return (afterDollar + 1, nil)
+            }
+            if target == "(" {
+                result.append(contentsOf: scalars[index...afterDollar])
+                stack.append(.commandSub)
+                return (afterDollar + 1, nil)
+            }
+            if target == "{" {
+                result.append(contentsOf: scalars[index...afterDollar])
+                stack.append(.paramExpansion(inDoubleQuotes: !allowDollarQuotes))
+                return (afterDollar + 1, nil)
+            }
+        }
+        result.append(scalars[index])
+        return (index + 1, nil)
+    }
 
-    var state: QuoteState = .unquoted
-    var inBackticks = false
-    var index = template.startIndex
+    while i < count {
+        let ch = scalars[i]
+        switch stack.last {
+        case nil, .commandSub:
+            let isTopLevelUnquoted = stack.isEmpty
 
-    while index < template.endIndex {
-        let ch = template[index]
-        switch state {
-        case .unquoted:
+            if ch == "#" && isPrecededByCommentBoundary(in: scalars, at: i) {
+                var j = i
+                while j < count && scalars[j] != "\n" && scalars[j] != "\r" {
+                    if let match = matchCommandPlaceholder(in: scalars, at: j) {
+                        return (template, match.token)
+                    }
+                    result.append(scalars[j])
+                    j += 1
+                }
+                i = j
+                continue
+            }
+
+            if ch == "<" && i + 1 < count && scalars[i + 1] == "<" {
+                inHeredoc = true
+                result.append(scalars[i])
+                result.append(scalars[i + 1])
+                i += 2
+                continue
+            }
+
             if ch == "`" {
-                inBackticks.toggle()
                 result.append(ch)
-                index = template.index(after: index)
+                stack.append(.backtick)
+                i += 1
                 continue
             }
+
             if ch == "\\" {
-                let next = template.index(after: index)
-                if next < template.endIndex {
-                    for p in placeholders {
-                        if template[next...].hasPrefix(p)
-                            || template[next...].hasPrefix("'\(p)")
-                            || template[next...].hasPrefix("\"\(p)") {
-                            return (template, p)
-                        }
-                    }
-                    result.append(ch)
-                    result.append(template[next])
-                    index = template.index(after: next)
-                } else {
-                    result.append(ch)
-                    index = next
+                let outcome = handleBackslash(at: i, allowLineContinuationSkip: true)
+                if let embedded = outcome.embedded {
+                    return (template, embedded)
                 }
+                i = outcome.nextIndex
                 continue
             }
+
             if ch == "$" {
-                let next = template.index(after: index)
-                if next < template.endIndex {
-                    if template[next] == "'" {
-                        result.append("$'")
-                        state = .ansiCSingleQuoted
-                        index = template.index(after: next)
-                        continue
-                    }
-                    if template[next] == "\"" {
-                        result.append("$\"")
-                        state = .doubleQuoted
-                        index = template.index(after: next)
-                        continue
-                    }
-                    for p in placeholders where template[next...].hasPrefix(p) {
-                        return (template, p)
-                    }
+                let outcome = handleDollar(at: i, allowDollarQuotes: true)
+                if let embedded = outcome.embedded {
+                    return (template, embedded)
                 }
-                result.append(ch)
-                index = next
+                i = outcome.nextIndex
                 continue
             }
+
+            if !isTopLevelUnquoted {
+                if ch == "(" {
+                    result.append(ch)
+                    stack.append(.commandSub)
+                    i += 1
+                    continue
+                }
+                if ch == ")" {
+                    result.append(ch)
+                    stack.removeLast()
+                    i += 1
+                    continue
+                }
+            }
+
             if ch == "'" {
-                if !inBackticks {
-                    var matchedExact = false
-                    for p in placeholders where template[index...].hasPrefix("'\(p)'") {
-                        result.append(replacements[p] ?? "'\(p)'")
-                        index = template.index(index, offsetBy: p.count + 2)
-                        matchedExact = true
-                        break
-                    }
-                    if matchedExact { continue }
+                if isTopLevelUnquoted && !inHeredoc,
+                   let match = matchQuotedCommandPlaceholder(in: scalars, at: i, quote: "'") {
+                    let replacement = replacements[match.token] ?? "'\(match.token)'"
+                    result.append(contentsOf: replacement.unicodeScalars)
+                    i += match.count
+                    continue
                 }
                 result.append(ch)
-                state = .singleQuoted
-                index = template.index(after: index)
+                stack.append(.singleQuoted)
+                i += 1
                 continue
             }
+
             if ch == "\"" {
-                if !inBackticks {
-                    var matchedExact = false
-                    for p in placeholders where template[index...].hasPrefix("\"\(p)\"") {
-                        result.append(replacements[p] ?? "\"\(p)\"")
-                        index = template.index(index, offsetBy: p.count + 2)
-                        matchedExact = true
-                        break
-                    }
-                    if matchedExact { continue }
+                if isTopLevelUnquoted && !inHeredoc,
+                   let match = matchQuotedCommandPlaceholder(in: scalars, at: i, quote: "\"") {
+                    let replacement = replacements[match.token] ?? "\"\(match.token)\""
+                    result.append(contentsOf: replacement.unicodeScalars)
+                    i += match.count
+                    continue
                 }
                 result.append(ch)
-                state = .doubleQuoted
-                index = template.index(after: index)
+                stack.append(.doubleQuoted)
+                i += 1
                 continue
             }
-            if ch == "{" {
-                var matched = false
-                for p in placeholders where template[index...].hasPrefix(p) {
-                    if inBackticks {
-                        return (template, p)
-                    }
-                    result.append(replacements[p] ?? p)
-                    index = template.index(index, offsetBy: p.count)
-                    matched = true
-                    break
+
+            if ch == "{", let match = matchCommandPlaceholder(in: scalars, at: i) {
+                guard isTopLevelUnquoted && !inHeredoc else {
+                    return (template, match.token)
                 }
-                if matched { continue }
+                let replacement = replacements[match.token] ?? match.token
+                result.append(contentsOf: replacement.unicodeScalars)
+                i += match.count
+                continue
             }
+
             result.append(ch)
-            index = template.index(after: index)
+            i += 1
 
         case .singleQuoted:
             if ch == "'" {
                 result.append(ch)
-                state = .unquoted
-                index = template.index(after: index)
+                stack.removeLast()
+                i += 1
                 continue
             }
-            if ch == "{" {
-                for p in placeholders where template[index...].hasPrefix(p) {
-                    return (template, p)
-                }
+            if ch == "{", let match = matchCommandPlaceholder(in: scalars, at: i) {
+                return (template, match.token)
             }
             result.append(ch)
-            index = template.index(after: index)
+            i += 1
 
         case .ansiCSingleQuoted:
             if ch == "\\" {
-                let next = template.index(after: index)
-                if next < template.endIndex {
-                    for p in placeholders where template[next...].hasPrefix(p) {
-                        return (template, p)
-                    }
-                    result.append(ch)
-                    result.append(template[next])
-                    index = template.index(after: next)
-                } else {
-                    result.append(ch)
-                    index = next
+                let outcome = handleBackslash(at: i, allowLineContinuationSkip: false)
+                if let embedded = outcome.embedded {
+                    return (template, embedded)
                 }
+                i = outcome.nextIndex
                 continue
             }
             if ch == "'" {
                 result.append(ch)
-                state = .unquoted
-                index = template.index(after: index)
+                stack.removeLast()
+                i += 1
                 continue
             }
-            if ch == "{" {
-                for p in placeholders where template[index...].hasPrefix(p) {
-                    return (template, p)
-                }
+            if ch == "{", let match = matchCommandPlaceholder(in: scalars, at: i) {
+                return (template, match.token)
             }
             result.append(ch)
-            index = template.index(after: index)
+            i += 1
 
         case .doubleQuoted:
             if ch == "`" {
-                inBackticks.toggle()
                 result.append(ch)
-                index = template.index(after: index)
+                stack.append(.backtick)
+                i += 1
                 continue
             }
             if ch == "\\" {
-                let next = template.index(after: index)
-                if next < template.endIndex {
-                    for p in placeholders where template[next...].hasPrefix(p) {
-                        return (template, p)
-                    }
-                    result.append(ch)
-                    result.append(template[next])
-                    index = template.index(after: next)
-                } else {
-                    result.append(ch)
-                    index = next
+                let outcome = handleBackslash(at: i, allowLineContinuationSkip: true)
+                if let embedded = outcome.embedded {
+                    return (template, embedded)
                 }
+                i = outcome.nextIndex
+                continue
+            }
+            if ch == "$" {
+                let outcome = handleDollar(at: i, allowDollarQuotes: false)
+                if let embedded = outcome.embedded {
+                    return (template, embedded)
+                }
+                i = outcome.nextIndex
                 continue
             }
             if ch == "\"" {
                 result.append(ch)
-                state = .unquoted
-                index = template.index(after: index)
+                stack.removeLast()
+                i += 1
+                continue
+            }
+            if ch == "{", let match = matchCommandPlaceholder(in: scalars, at: i) {
+                return (template, match.token)
+            }
+            result.append(ch)
+            i += 1
+
+        case .backtick:
+            if ch == "`" {
+                result.append(ch)
+                stack.removeLast()
+                i += 1
+                continue
+            }
+            if ch == "\\" {
+                let outcome = handleBackslash(at: i, allowLineContinuationSkip: true)
+                if let embedded = outcome.embedded {
+                    return (template, embedded)
+                }
+                i = outcome.nextIndex
+                continue
+            }
+            if ch == "{", let match = matchCommandPlaceholder(in: scalars, at: i) {
+                return (template, match.token)
+            }
+            result.append(ch)
+            i += 1
+
+        case .paramExpansion(let inDoubleQuotes):
+            if ch == "\\" {
+                let outcome = handleBackslash(at: i, allowLineContinuationSkip: true)
+                if let embedded = outcome.embedded {
+                    return (template, embedded)
+                }
+                i = outcome.nextIndex
+                continue
+            }
+            if ch == "$" {
+                let outcome = handleDollar(at: i, allowDollarQuotes: !inDoubleQuotes)
+                if let embedded = outcome.embedded {
+                    return (template, embedded)
+                }
+                i = outcome.nextIndex
+                continue
+            }
+            if !inDoubleQuotes && ch == "'" {
+                result.append(ch)
+                stack.append(.singleQuoted)
+                i += 1
+                continue
+            }
+            if ch == "\"" {
+                result.append(ch)
+                stack.append(.doubleQuoted)
+                i += 1
+                continue
+            }
+            if ch == "`" {
+                result.append(ch)
+                stack.append(.backtick)
+                i += 1
                 continue
             }
             if ch == "{" {
-                for p in placeholders where template[index...].hasPrefix(p) {
-                    return (template, p)
+                if let match = matchCommandPlaceholder(in: scalars, at: i) {
+                    return (template, match.token)
                 }
+                result.append(ch)
+                stack.append(.paramExpansion(inDoubleQuotes: inDoubleQuotes))
+                i += 1
+                continue
+            }
+            if ch == "}" {
+                result.append(ch)
+                stack.removeLast()
+                i += 1
+                continue
             }
             result.append(ch)
-            index = template.index(after: index)
+            i += 1
         }
     }
 
-    return (result, nil)
+    return (String(result), nil)
 }
 
 /// Returns the first shell-escaped placeholder embedded inside an unsafe quote, escape, or backtick context, if any.
@@ -1095,6 +1325,32 @@ private func replacePlaceholdersSinglePass(
         index = input.index(after: index)
     }
     return result
+}
+
+/// Resolves placeholders for shell execution via runtime environment-variable indirection (`"$LEMONIN_*"`).
+public func resolveCommandPlaceholdersForExecution(
+    in template: String,
+    arguments: String,
+    hasResolvedText: Bool = true
+) -> String {
+    let working = expandCommandArguments(in: template, arguments: arguments)
+
+    var tokenMap: [String: String] = [
+        "{input}": "\"$LEMONIN_INPUT\"",
+        "{output}": "\"$LEMONIN_OUTPUT\"",
+        "{filename}": "\"$LEMONIN_FILENAME\"",
+        "{ext}": "\"$LEMONIN_EXT\"",
+        "{dir}": "\"$LEMONIN_DIR\""
+    ]
+    if hasResolvedText {
+        tokenMap["{text}"] = "\"$LEMONIN_TEXT\""
+    }
+
+    let scan = scanCommandTemplate(working, replacements: tokenMap)
+    if scan.quoteEmbeddedPlaceholder != nil {
+        return working
+    }
+    return scan.resolved
 }
 
 /// Resolves placeholders for a shell command in a single quote-aware pass, applying POSIX escaping to file paths and text.
@@ -1162,7 +1418,9 @@ public func resolvePathPlaceholders(
 /// Generates an environment dictionary with common PATH directories auto-injected.
 public func makeEnvironmentWithInjectedPath() -> [String: String] {
     var env = ProcessInfo.processInfo.environment
-    env.removeValue(forKey: "LEMONIN_TEXT")
+    for key in ["LEMONIN_INPUT", "LEMONIN_OUTPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_DIR", "LEMONIN_TEXT"] {
+        env.removeValue(forKey: key)
+    }
     let homeDir = FileManager.default.homeDirectoryForCurrentUser.path
     let cargoBin = "\(homeDir)/.cargo/bin"
 

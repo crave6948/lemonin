@@ -325,7 +325,8 @@ public struct PipelineBuilderHelper: Sendable {
                 warningMessage: "Missing {input}: add {input}, {text}, or $LEMONIN_TEXT so Lemonin knows where to pass the dragged file or text."
             )
         }
-        if let embedded = findQuoteEmbeddedPlaceholder(in: trimmed) {
+        let expanded = expandCommandArguments(in: trimmed, arguments: "")
+        if let embedded = findQuoteEmbeddedPlaceholder(in: expanded) {
             return CommandValidationResult(
                 isValid: false,
                 isMissingInput: false,
