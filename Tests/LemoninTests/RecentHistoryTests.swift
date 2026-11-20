@@ -186,6 +186,21 @@ struct RecentHistoryTests {
             let roundTripped = try decoder.decode(ConversionHistoryItem.self, from: data)
             assert(roundTripped == item, "Round-trip failed for \(item)")
         }
+
+        // 3. Unknown future conversionKind payload must fall back cleanly to nil instead of failing decode
+        let unknownKindJSON = """
+        {
+          "id": "\(UUID().uuidString)",
+          "sourceName": "future.png",
+          "sourceURLs": ["file:///tmp/future.png"],
+          "outputURL": "file:///tmp/future.pdf",
+          "conversionKind": {"unknownFutureCase": {"detail": 42}},
+          "timestamp": 2000.0
+        }
+        """
+        let decodedUnknownKind = try decoder.decode(ConversionHistoryItem.self, from: Data(unknownKindJSON.utf8))
+        assert(decodedUnknownKind.conversionKind == nil, "Unknown conversionKind should fall back to nil")
+        assert(decodedUnknownKind.effectiveConversionKind == .format(.pdf), "Should infer .format(.pdf) when conversionKind falls back to nil")
     }
 
     static func testMiddleTruncationAndCompactTitles() {
@@ -478,10 +493,18 @@ struct RecentHistoryTests {
             steps: [.convert(target: .mp4, saveOutput: true)],
             isEnabled: true
         )
+        let emptyPipe = ConversionPipeline(
+            id: "empty-pipe",
+            name: "Empty Pipe",
+            supportedSources: [.image],
+            steps: [],
+            isEnabled: true
+        )
         prefs.addPipeline(imagePipe)
         prefs.addPipeline(secondaryImagePipe)
         prefs.addPipeline(disabledImagePipe)
         prefs.addPipeline(videoPipe)
+        prefs.addPipeline(emptyPipe)
 
         let pngSource = tempDir.appendingPathComponent("photo.png")
         try createSyntheticPNG(at: pngSource)
@@ -569,6 +592,59 @@ struct RecentHistoryTests {
         let descDir = ConversionHistoryActionHelper.repeatDescriptor(for: dirItem, preferences: prefs)
         assert(descDir.isAvailable == false, "Directory source must disable Repeat")
         assert(descDir.menuTitle == "Repeat (Source Missing)", "Directory source should report missing")
+
+        // 8. Disabled, incompatible, and empty pipelines must disable Same Pipeline while keeping alternative formats
+        let disabledPipeItem = ConversionHistoryItem(
+            sourceURL: pngSource,
+            outputURL: tempDir.appendingPathComponent("disabled_pipe.png"),
+            conversionKind: .pipeline(id: disabledImagePipe.id, name: disabledImagePipe.name)
+        )
+        let descDisabledPipe = ConversionHistoryActionHelper.repeatDescriptor(for: disabledPipeItem, preferences: prefs)
+        assert(descDisabledPipe.isAvailable == true, "Disabled pipeline item should still allow repeating with formats")
+        assert(descDisabledPipe.sameConversionTitle == "Same Pipeline (Disabled Pipe — Disabled)",
+               "Disabled pipeline title mismatch: \(String(describing: descDisabledPipe.sameConversionTitle))")
+        assert(descDisabledPipe.sameConversionAction == nil, "Disabled pipeline must not offer Same Pipeline action")
+
+        let incompatiblePipeItem = ConversionHistoryItem(
+            sourceURL: pngSource,
+            outputURL: tempDir.appendingPathComponent("incompat_pipe.mp4"),
+            conversionKind: .pipeline(id: videoPipe.id, name: videoPipe.name)
+        )
+        let descIncompatiblePipe = ConversionHistoryActionHelper.repeatDescriptor(for: incompatiblePipeItem, preferences: prefs)
+        assert(descIncompatiblePipe.isAvailable == true, "Incompatible pipeline item should still allow repeating with formats")
+        assert(descIncompatiblePipe.sameConversionTitle == "Same Pipeline (Video Only — Incompatible)",
+               "Incompatible pipeline title mismatch: \(String(describing: descIncompatiblePipe.sameConversionTitle))")
+        assert(descIncompatiblePipe.sameConversionAction == nil, "Incompatible pipeline must not offer Same Pipeline action")
+
+        let emptyPipeItem = ConversionHistoryItem(
+            sourceURL: pngSource,
+            outputURL: tempDir.appendingPathComponent("empty_pipe.png"),
+            conversionKind: .pipeline(id: emptyPipe.id, name: emptyPipe.name)
+        )
+        let descEmptyPipe = ConversionHistoryActionHelper.repeatDescriptor(for: emptyPipeItem, preferences: prefs)
+        assert(descEmptyPipe.isAvailable == true, "Empty pipeline item should still allow repeating with formats")
+        assert(descEmptyPipe.sameConversionTitle == "Same Pipeline (Empty Pipe — Empty)",
+               "Empty pipeline title mismatch: \(String(describing: descEmptyPipe.sameConversionTitle))")
+        assert(descEmptyPipe.sameConversionAction == nil, "Empty pipeline must not offer Same Pipeline action")
+
+        // 9. Mixed [.image, .pdf] multi-file history entry computes intersection in .image order
+        let pdfSource = tempDir.appendingPathComponent("source_doc.pdf")
+        let dummyPDF = PDFDocument()
+        dummyPDF.insert(PDFPage(), at: 0)
+        assert(dummyPDF.write(to: pdfSource), "Failed to write synthetic PDF source")
+
+        prefs.setEnabledSlices([.webp, .jpeg, .pdf, .tiff], for: .image)
+        prefs.setEnabledSlices([.jpeg, .png, .webp], for: .pdf)
+        let mixedMergeItem = ConversionHistoryItem(
+            sourceURLs: [pngSource, pdfSource],
+            outputURL: tempDir.appendingPathComponent("mixed_combined.pdf"),
+            conversionKind: .mergePDF
+        )
+        let descMixed = ConversionHistoryActionHelper.repeatDescriptor(for: mixedMergeItem, preferences: prefs)
+        assert(descMixed.isAvailable == true, "Mixed image+PDF item should have repeat available")
+        assert(descMixed.sameConversionAction == .mergePDF, "Mixed image+PDF merge should support Same Conversion mergePDF")
+        assert(descMixed.formatOptions.map(\.action) == [.format(.webp), .format(.jpeg)],
+               "Mixed image+PDF format options should be [.webp, .jpeg], got \(descMixed.formatOptions)")
     }
 
     static func testRepeatExecutionSameAndNewFormat() async throws {
@@ -781,5 +857,83 @@ struct RecentHistoryTests {
             threwNotFound = (missingURL == disappearingSource)
         }
         assert(threwNotFound, "Expected ConversionHistoryRepeatError.sourceNotFound when source file is deleted")
+
+        // 3. noConvertibleSources when target matches source format
+        let validSource = tempDir.appendingPathComponent("valid_source.png")
+        try createSyntheticPNG(at: validSource)
+        let validItem = ConversionHistoryItem(
+            sourceURL: validSource,
+            outputURL: tempDir.appendingPathComponent("valid_source.jpg"),
+            conversionKind: .format(.jpeg)
+        )
+        var threwNoConvertible = false
+        do {
+            _ = try await ConversionHistoryActionHelper.repeatHistoryItem(
+                validItem,
+                action: .format(.png),
+                preferences: prefs
+            )
+        } catch ConversionHistoryRepeatError.noConvertibleSources(let format) {
+            threwNoConvertible = (format == .png)
+        }
+        assert(threwNoConvertible, "Expected ConversionHistoryRepeatError.noConvertibleSources(.png)")
+
+        // 4. Disabled pipeline throws pipelineDisabled
+        let disabledPipe = ConversionPipeline(
+            id: "disabled-exec",
+            name: "Disabled Pipe",
+            supportedSources: [.image],
+            steps: [.convert(target: .jpeg, saveOutput: true)],
+            isEnabled: false
+        )
+        var threwDisabled = false
+        do {
+            _ = try await ConversionHistoryActionHelper.repeatHistoryItem(
+                validItem,
+                action: .pipeline(disabledPipe),
+                preferences: prefs
+            )
+        } catch ConversionHistoryRepeatError.pipelineDisabled(let name) {
+            threwDisabled = (name == "Disabled Pipe")
+        }
+        assert(threwDisabled, "Expected ConversionHistoryRepeatError.pipelineDisabled")
+
+        // 5. Incompatible pipeline throws pipelineIncompatible
+        let videoPipe = ConversionPipeline(
+            id: "video-exec",
+            name: "Video Only",
+            supportedSources: [.video],
+            steps: [.convert(target: .mp4, saveOutput: true)],
+            isEnabled: true
+        )
+        var threwIncompatible = false
+        do {
+            _ = try await ConversionHistoryActionHelper.repeatHistoryItem(
+                validItem,
+                action: .pipeline(videoPipe),
+                preferences: prefs
+            )
+        } catch ConversionHistoryRepeatError.pipelineIncompatible(let name) {
+            threwIncompatible = (name == "Video Only")
+        }
+        assert(threwIncompatible, "Expected ConversionHistoryRepeatError.pipelineIncompatible")
+
+        // 6. Cooperative cancellation throws CancellationError
+        let cancelledTask = Task {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try await ConversionHistoryActionHelper.repeatHistoryItem(
+                validItem,
+                action: .format(.jpeg),
+                preferences: prefs
+            )
+        }
+        cancelledTask.cancel()
+        var threwCancelled = false
+        do {
+            _ = try await cancelledTask.value
+        } catch is CancellationError {
+            threwCancelled = true
+        }
+        assert(threwCancelled, "Expected CancellationError when Task is cancelled")
     }
 }

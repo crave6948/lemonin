@@ -59,6 +59,8 @@ public enum ConversionHistoryRepeatError: Error, LocalizedError, Sendable, Equat
     case sourceUnavailable
     case sourceNotFound(URL)
     case noConvertibleSources(TargetFormat)
+    case pipelineDisabled(String)
+    case pipelineIncompatible(String)
 
     public var errorDescription: String? {
         switch self {
@@ -68,6 +70,10 @@ public enum ConversionHistoryRepeatError: Error, LocalizedError, Sendable, Equat
             return "Source file no longer exists at: \(url.lastPathComponent)"
         case .noConvertibleSources(let target):
             return "None of the recorded source files can be converted to \(target.displayName)."
+        case .pipelineDisabled(let name):
+            return "Pipeline '\(name)' is currently disabled."
+        case .pipelineIncompatible(let name):
+            return "Pipeline '\(name)' does not support the recorded source file type(s)."
         }
     }
 }
@@ -164,6 +170,8 @@ public enum ConversionHistoryActionHelper {
             return .unavailable(menuTitle: "Repeat (Source Missing)")
         }
 
+        let sourceCategories = Set(item.sourceURLs.map { SourceCategory.from(url: $0) })
+
         var sameConversionTitle: String? = nil
         var sameConversionAction: ConversionHistoryRepeatAction? = nil
         var excludedFormat: TargetFormat? = nil
@@ -201,11 +209,15 @@ public enum ConversionHistoryActionHelper {
         case .pipeline(let id, let name):
             excludedPipelineID = id
             if let pipeline = preferences.pipelines.first(where: { $0.id == id }) {
-                if !pipeline.steps.isEmpty {
+                if !pipeline.isEnabled {
+                    sameConversionTitle = "Same Pipeline (\(pipeline.name) — Disabled)"
+                } else if pipeline.steps.isEmpty {
+                    sameConversionTitle = "Same Pipeline (\(pipeline.name) — Empty)"
+                } else if !sourceCategories.isSubset(of: Set(pipeline.supportedSources)) {
+                    sameConversionTitle = "Same Pipeline (\(pipeline.name) — Incompatible)"
+                } else {
                     sameConversionTitle = "Same Pipeline (\(pipeline.name))"
                     sameConversionAction = .pipeline(pipeline)
-                } else {
-                    sameConversionTitle = "Same Pipeline (\(pipeline.name) — Empty)"
                 }
             } else {
                 sameConversionTitle = "Same Pipeline (\(name) — Deleted)"
@@ -228,7 +240,6 @@ public enum ConversionHistoryActionHelper {
             )
         }
 
-        let sourceCategories = Set(item.sourceURLs.map { SourceCategory.from(url: $0) })
         let pipelineOptions = preferences.pipelines
             .filter { pipeline in
                 pipeline.isEnabled &&
@@ -264,27 +275,12 @@ public enum ConversionHistoryActionHelper {
         preferences: AppPreferences
     ) -> [TargetFormat] {
         guard !urls.isEmpty else { return [] }
-        if urls.count == 1 {
-            let sourceURL = urls[0]
-            let category = SourceCategory.from(url: sourceURL)
-            let currentExt = sourceURL.pathExtension.lowercased()
-            return preferences.enabledSlices(for: category).filter { target in
-                target != excludedFormat &&
-                !target.matches(fileExtension: currentExt) &&
-                engine.canConvert(from: sourceURL, to: target)
-            }
-        }
-
         let categories = Set(urls.map { SourceCategory.from(url: $0) })
-        if categories == [.image] {
-            return preferences.enabledSlices(for: .image).filter { target in
+
+        if categories.count == 1, let singleCategory = categories.first {
+            return preferences.enabledSlices(for: singleCategory).filter { target in
                 target != excludedFormat &&
                 !urls.allSatisfy { target.matches(fileExtension: $0.pathExtension.lowercased()) } &&
-                urls.allSatisfy { engine.canConvert(from: $0, to: target) }
-            }
-        } else if categories == [.pdf] {
-            return preferences.enabledSlices(for: .pdf).filter { target in
-                target != excludedFormat &&
                 urls.allSatisfy { engine.canConvert(from: $0, to: target) }
             }
         } else if categories.isSubset(of: [.image, .pdf]) {
@@ -292,12 +288,6 @@ public enum ConversionHistoryActionHelper {
             return preferences.enabledSlices(for: .image).filter { target in
                 target != excludedFormat &&
                 pdfEnabledSet.contains(target) &&
-                !urls.allSatisfy { target.matches(fileExtension: $0.pathExtension.lowercased()) } &&
-                urls.allSatisfy { engine.canConvert(from: $0, to: target) }
-            }
-        } else if categories.count == 1, let singleCategory = categories.first {
-            return preferences.enabledSlices(for: singleCategory).filter { target in
-                target != excludedFormat &&
                 !urls.allSatisfy { target.matches(fileExtension: $0.pathExtension.lowercased()) } &&
                 urls.allSatisfy { engine.canConvert(from: $0, to: target) }
             }
@@ -375,6 +365,14 @@ public enum ConversionHistoryActionHelper {
             recordedItems.append(recorded)
 
         case .pipeline(let pipeline):
+            guard pipeline.isEnabled else {
+                throw ConversionHistoryRepeatError.pipelineDisabled(pipeline.name)
+            }
+            let sourceCategories = Set(item.sourceURLs.map { SourceCategory.from(url: $0) })
+            guard sourceCategories.isSubset(of: Set(pipeline.supportedSources)) else {
+                throw ConversionHistoryRepeatError.pipelineIncompatible(pipeline.name)
+            }
+
             for url in item.sourceURLs {
                 try Task.checkCancellation()
                 let result = try await engine.execute(

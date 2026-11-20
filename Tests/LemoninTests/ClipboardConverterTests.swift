@@ -222,6 +222,7 @@ struct ClipboardConverterTests {
         let result = try await converter.convert(to: .jpeg, destinationFolder: outFolder)
 
         assert(result.sourceURL == samplePNG, "Source URL must match input file")
+        assert(result.isSourcePersistent == true, "Single file conversion must mark source as persistent")
         assert(FileManager.default.fileExists(atPath: result.outputURL.path), "Output JPEG file must exist")
         assert(result.outputURL.pathExtension.lowercased() == "jpg", "Output extension must be jpg")
         assert(result.outputURL.deletingLastPathComponent().path == outFolder.path, "Output file must be in destination folder")
@@ -250,6 +251,7 @@ struct ClipboardConverterTests {
         assert(pdfDoc != nil && (pdfDoc?.pageCount ?? 0) >= 1, "Output PDF must be a valid document with at least 1 page")
 
         // Verify temp file naming and cleanup
+        assert(result.isSourcePersistent == false, "Raw clipboard image conversion must mark source as non-persistent")
         let tempSourceURL = result.sourceURL
         assert(tempSourceURL.lastPathComponent.hasPrefix("Clipboard_"), "Temp file name must start with 'Clipboard_'")
         assert(tempSourceURL.pathExtension.lowercased() == "png", "Temp file extension must be png")
@@ -297,6 +299,7 @@ struct ClipboardConverterTests {
         assert(targets.contains(.pdf), "Multiple images should offer PDF merge target")
 
         let result = try await converter.convert(to: .pdf, destinationFolder: outFolder)
+        assert(result.isSourcePersistent == true, "Multi-file clipboard conversion must mark source as persistent")
         assert(FileManager.default.fileExists(atPath: result.outputURL.path), "Merged PDF must exist")
         let pdfDoc = PDFDocument(url: result.outputURL)
         assert(pdfDoc?.pageCount == 2, "Merged PDF must contain exactly 2 pages")
@@ -340,8 +343,14 @@ struct ClipboardConverterTests {
         let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let result = try await converter.convert(to: .webp)
 
+        assert(result.isSourcePersistent == false, "Raw image conversion to custom destination must mark source as non-persistent")
         assert(FileManager.default.fileExists(atPath: result.outputURL.path), "Output WebP must exist")
         assert(result.outputURL.deletingLastPathComponent().path == customFolder.path, "Output must be saved inside custom preferences folder")
+
+        mockClipboard.stagedContent = .plainText("Clipboard text check")
+        let textResult = try await converter.convert(to: .txt)
+        assert(textResult.isSourcePersistent == false, "Plain text clipboard conversion must mark source as non-persistent")
+        assert(FileManager.default.fileExists(atPath: textResult.outputURL.path), "Output TXT must exist")
     }
 
     // MARK: - 10. MockClipboardManager Read Content

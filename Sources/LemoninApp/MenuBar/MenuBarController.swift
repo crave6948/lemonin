@@ -16,6 +16,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     public let workspaceManager: WorkspaceManaging
 
     private var launchAtLoginItem: NSMenuItem?
+    public private(set) var isRepeatingConversion: Bool = false
 
     /// Backward-compatible property returning the most recent conversion item.
     public var lastConversion: (sourceName: String, outputURL: URL)? {
@@ -271,8 +272,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             action: option.isEnabled ? #selector(repeatHistoryConversionAction(_:)) : nil,
             keyEquivalent: ""
         )
-        menuItem.target = self
-        menuItem.representedObject = RepeatHistoryPayload(item: historyItem, action: option.action)
+        if option.isEnabled {
+            menuItem.target = self
+            menuItem.representedObject = RepeatHistoryPayload(item: historyItem, action: option.action)
+        }
         menuItem.isEnabled = option.isEnabled
         return menuItem
     }
@@ -335,25 +338,35 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func repeatHistoryConversionAction(_ sender: NSMenuItem) {
-        guard let payload = sender.representedObject as? RepeatHistoryPayload else { return }
-        Task {
+        guard !isRepeatingConversion,
+              let payload = sender.representedObject as? RepeatHistoryPayload else { return }
+        isRepeatingConversion = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isRepeatingConversion = false
+                if let menu = self.statusItem.menu {
+                    self.rebuildMenuItems(menu)
+                }
+            }
             do {
                 _ = try await ConversionHistoryActionHelper.repeatHistoryItem(
                     payload.item,
                     action: payload.action,
-                    engine: conversionEngine,
-                    preferences: preferences,
-                    historyManager: historyManager,
-                    clipboardManager: clipboardConverter.clipboardManager,
-                    workspaceManager: workspaceManager
+                    engine: self.conversionEngine,
+                    preferences: self.preferences,
+                    historyManager: self.historyManager,
+                    clipboardManager: self.clipboardConverter.clipboardManager,
+                    workspaceManager: self.workspaceManager
                 )
-                if let menu = statusItem.menu {
-                    rebuildMenuItems(menu)
-                }
                 SoundFeedback.shared.playSuccessSound()
+            } catch is CancellationError {
+                return
+            } catch PipelineError.executionCancelled {
+                return
             } catch {
                 print("❌ Repeat conversion failed: \(error.localizedDescription)")
-                showErrorAlert(
+                self.showErrorAlert(
                     title: "Lemonin: Repeat Conversion Failed",
                     message: error.localizedDescription
                 )
@@ -390,11 +403,14 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                         )
                     } else if result.sourceURLs.count == result.outputURLs.count {
                         for (src, out) in zip(result.sourceURLs, result.outputURLs) {
-                            recordLastConversion(
+                            historyManager.record(
                                 sourceURL: src,
                                 outputURL: out,
                                 conversionKind: .format(target)
                             )
+                        }
+                        if let menu = statusItem.menu {
+                            rebuildMenuItems(menu)
                         }
                     } else {
                         recordLastConversion(

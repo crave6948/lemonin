@@ -82,7 +82,7 @@ public struct ConversionHistoryItem: Identifiable, Codable, Sendable, Equatable 
         self.sourceName = try container.decode(String.self, forKey: .sourceName)
         self.sourceURLs = try container.decodeIfPresent([URL].self, forKey: .sourceURLs) ?? []
         self.outputURL = try container.decode(URL.self, forKey: .outputURL)
-        self.conversionKind = try container.decodeIfPresent(ConversionHistoryKind.self, forKey: .conversionKind)
+        self.conversionKind = try? container.decodeIfPresent(ConversionHistoryKind.self, forKey: .conversionKind)
         self.timestamp = try container.decode(Date.self, forKey: .timestamp)
     }
 
