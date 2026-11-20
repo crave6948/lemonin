@@ -108,7 +108,11 @@ public struct DefaultSliceSubOptionsProvider: SliceSubOptionsProvider {
     ) -> (options: [SubSliceOption], totalPages: Int) {
         switch item {
         case .format(let format):
-            if format == .pdf && sourceURLs.count > 1 {
+            let supportsPDFMerge = sourceURLs.count > 1 && sourceURLs.allSatisfy { url in
+                let category = SourceCategory.from(url: url)
+                return category == .image || category == .pdf
+            }
+            if format == .pdf && supportsPDFMerge {
                 return (options: [.pdfSingle, .pdfMerge], totalPages: 1)
             }
             return (options: [], totalPages: 0)

@@ -297,7 +297,7 @@ public struct SettingsView: View {
                         .padding(.leading, 20)
 
                         // 3. Clear Helper Guidance
-                        Text("When enabled, dropped files save alongside originals. Clipboard conversions and fallback outputs save to the custom folder (or Downloads).")
+                        Text("When enabled, dropped files save alongside originals. Dragged text, clipboard conversions, and fallback outputs save to the custom folder (or Downloads).")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .padding(.leading, 20)
@@ -336,7 +336,7 @@ public struct SettingsView: View {
                             Text("Allowed Source Applications")
                                 .font(.headline)
 
-                            Text("Only files dragged from these applications trigger the lemon radial menu. Finder is always enabled.")
+                            Text("Only files or text dragged from these applications trigger the lemon radial menu. Finder is always enabled.")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -440,6 +440,7 @@ public struct SettingsView: View {
                     Text("Images").tag(SourceCategory.image)
                     Text("PDFs").tag(SourceCategory.pdf)
                     Text("Videos").tag(SourceCategory.video)
+                    Text("Text").tag(SourceCategory.text)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()

@@ -7,6 +7,8 @@ public struct LemonRadialView: View {
     public let items: [LemonSliceItem]
     public let sourceURL: URL?
     public let sourceURLs: [URL]
+    public let sourceText: String?
+    private let previewText: String?
     public let geometry: RadialMenuGeometry
     public var onSelectItem: ((LemonSliceItem) -> Void)?
     public var onSelect: ((TargetFormat) -> Void)?
@@ -29,6 +31,67 @@ public struct LemonRadialView: View {
         return []
     }
 
+    /// Returns the precomputed center-hub preview snippet for dragged text, if non-empty.
+    public var centerHubPreviewText: String? {
+        previewText
+    }
+
+    private static func nonEmptyPreviewSnippet(for text: String?, maxLength: Int = 18) -> String? {
+        guard let text else { return nil }
+        let limit = max(1, maxLength)
+        let maxScannedScalars = max(limit * 4, 256)
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        let newlines = CharacterSet.newlines
+
+        var scalars = text.unicodeScalars.makeIterator()
+        var firstNonWhitespace: UnicodeScalar?
+        var leadingScanned = 0
+        while leadingScanned < 1024, let scalar = scalars.next() {
+            leadingScanned += 1
+            if !whitespace.contains(scalar) {
+                firstNonWhitespace = scalar
+                break
+            }
+        }
+
+        guard let startScalar = firstNonWhitespace else {
+            return leadingScanned >= 1024 ? "Text" : nil
+        }
+
+        var collapsed = String.UnicodeScalarView()
+        collapsed.append(startScalar)
+        var lineScanned = 1
+        var pendingSpace = false
+
+        while lineScanned < maxScannedScalars, let scalar = scalars.next() {
+            lineScanned += 1
+            if newlines.contains(scalar) {
+                break
+            }
+            if whitespace.contains(scalar) {
+                pendingSpace = true
+                continue
+            }
+            if pendingSpace {
+                collapsed.append(" ")
+                pendingSpace = false
+            }
+            collapsed.append(scalar)
+        }
+
+        let result = String(collapsed)
+        guard !result.isEmpty else { return nil }
+        if result.count <= limit {
+            return result
+        }
+        return String(result.prefix(limit)) + "…"
+    }
+
+    /// Formats a compact single-line preview snippet for dragged text in the center hub.
+    public static func previewSnippet(for text: String, maxLength: Int = 18) -> String {
+        nonEmptyPreviewSnippet(for: text, maxLength: maxLength) ?? "Text"
+    }
+
     // MARK: - Initializers
 
     /// Primary initializer with LemonSliceItems creating its own view model.
@@ -36,6 +99,7 @@ public struct LemonRadialView: View {
         items: [LemonSliceItem],
         sourceURL: URL? = nil,
         sourceURLs: [URL] = [],
+        sourceText: String? = nil,
         geometry: RadialMenuGeometry = RadialMenuGeometry(),
         onSelectItem: ((LemonSliceItem) -> Void)? = nil,
         onSelect: ((TargetFormat) -> Void)? = nil,
@@ -46,6 +110,7 @@ public struct LemonRadialView: View {
             items: items,
             sourceURL: sourceURL,
             sourceURLs: sourceURLs,
+            sourceText: sourceText,
             geometry: geometry,
             viewModel: LemonRadialViewModel(),
             onSelectItem: onSelectItem,
@@ -60,6 +125,7 @@ public struct LemonRadialView: View {
         items: [LemonSliceItem],
         sourceURL: URL? = nil,
         sourceURLs: [URL] = [],
+        sourceText: String? = nil,
         geometry: RadialMenuGeometry = RadialMenuGeometry(),
         viewModel: LemonRadialViewModel,
         onSelectItem: ((LemonSliceItem) -> Void)? = nil,
@@ -70,6 +136,8 @@ public struct LemonRadialView: View {
         self.items = items
         self.sourceURL = sourceURL
         self.sourceURLs = sourceURLs
+        self.sourceText = sourceText
+        self.previewText = Self.nonEmptyPreviewSnippet(for: sourceText)
         self.geometry = geometry
         self.viewModel = viewModel
         self.onSelectItem = onSelectItem
@@ -91,6 +159,7 @@ public struct LemonRadialView: View {
             items: slices.map { .format($0) },
             sourceURL: sourceURL,
             sourceURLs: sourceURLs,
+            sourceText: nil,
             geometry: geometry,
             viewModel: LemonRadialViewModel(),
             onSelectItem: nil,
@@ -114,6 +183,7 @@ public struct LemonRadialView: View {
             items: slices.map { .format($0) },
             sourceURL: sourceURL,
             sourceURLs: sourceURLs,
+            sourceText: nil,
             geometry: geometry,
             viewModel: viewModel,
             onSelectItem: nil,
@@ -446,6 +516,16 @@ public struct LemonRadialView: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .frame(maxWidth: hubRadius * 1.6)
+                    } else if let snippet = previewText {
+                        Image(systemName: "doc.plaintext")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.accentColor)
+                        Text(snippet)
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                             .frame(maxWidth: hubRadius * 1.6)
                     } else {
                         Image(systemName: "xmark")

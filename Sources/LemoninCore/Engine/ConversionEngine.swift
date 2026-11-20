@@ -5,11 +5,12 @@ public struct ConversionEngine: Sendable {
     public let converters: [any FormatConverter]
     public let pdfConverter: PDFConverter
     
-    /// Default initialization bundling image, PDF, and media converters.
+    /// Default initialization bundling image, PDF, media, and text converters.
     public init(converters: [any FormatConverter] = [
         ImageConverter(),
         PDFConverter(),
-        MediaConverter()
+        MediaConverter(),
+        TextConverter()
     ], pdfConverter: PDFConverter? = nil) {
         self.converters = converters
         self.pdfConverter = pdfConverter ?? (converters.compactMap { $0 as? PDFConverter }.first ?? PDFConverter())

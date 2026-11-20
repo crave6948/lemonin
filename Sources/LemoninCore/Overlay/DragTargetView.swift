@@ -2,16 +2,23 @@ import AppKit
 import Foundation
 
 /// An NSView conforming to `NSDraggingDestination` that embeds `LemonRadialHostView`
-/// and receives dropped files over the selected lemon slice (supporting fast drops and sub-options).
+/// and receives dropped files or text over the selected lemon slice (supporting fast drops and sub-options).
 @MainActor
 public final class DragTargetView: NSView {
     public let hostView: LemonRadialHostView
     public private(set) var items: [LemonSliceItem] = []
     public var geometry: RadialMenuGeometry = RadialMenuGeometry()
     private var activeSourceURLs: [URL] = []
+    private var activePayload: DragPayload? = nil
 
     /// Flips coordinate system so (0,0) is top-left, matching SwiftUI and RadialMenuGeometry.
     public override var isFlipped: Bool { true }
+
+    /// Callback executed when valid files or text are dropped onto a slice item (format or pipeline).
+    public var onDropPayloadItem: ((DragPayload, LemonSliceItem) -> Void)?
+
+    /// Callback executed when valid files or text are dropped onto a Layer 2 sub-option (e.g. Pipelines Hub).
+    public var onDropPayloadSubOption: ((DragPayload, SubSliceOption) -> Void)?
 
     /// Callback executed when valid files are dropped onto a slice item (format or pipeline).
     public var onDropItem: (([URL], LemonSliceItem) -> Void)?
@@ -32,6 +39,17 @@ public final class DragTargetView: NSView {
 
     /// Callback executed when the drag is cancelled (dropped in center hub or outside).
     public var onCancel: (() -> Void)?
+
+    /// Selects a non-destructive drag operation mask (never `.move`, so editors do not delete highlighted text).
+    public static func preferredDragOperation(for sourceMask: NSDragOperation) -> NSDragOperation {
+        if sourceMask.contains(.copy) {
+            return .copy
+        }
+        if sourceMask.contains(.generic) {
+            return .generic
+        }
+        return []
+    }
 
     // MARK: - Initializers
 
@@ -94,10 +112,72 @@ public final class DragTargetView: NSView {
         hostView.autoresizingMask = [.width, .height]
         addSubview(hostView)
 
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL, .string])
     }
 
     // MARK: - Configuration
+
+    /// Re-configures the active items, unified drag payload (files or text), and action callbacks.
+    public func configure(
+        items: [LemonSliceItem],
+        payload: DragPayload,
+        geometry: RadialMenuGeometry = RadialMenuGeometry(),
+        onDropItem: ((DragPayload, LemonSliceItem) -> Void)? = nil,
+        onDropSubOption: ((DragPayload, SubSliceOption) -> Void)? = nil,
+        onCancel: (() -> Void)? = nil
+    ) {
+        self.items = items
+        self.geometry = geometry
+        self.onDropPayloadItem = onDropItem
+        self.onDropPayloadSubOption = onDropSubOption
+        self.onDropItem = nil
+        self.onDropSubOption = nil
+        self.onDrop = nil
+        self.onCancel = onCancel
+
+        let validatedPayload: DragPayload?
+        let validURLs: [URL]
+        let sourceText: String?
+
+        switch payload {
+        case .files(let urls):
+            let filtered = DragSessionStateMachine.filterConvertibleFileURLs(urls)
+            validURLs = filtered
+            sourceText = nil
+            validatedPayload = filtered.isEmpty ? nil : .files(filtered)
+        case .text(let rawText):
+            validURLs = []
+            if rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                sourceText = nil
+                validatedPayload = nil
+            } else {
+                sourceText = rawText
+                validatedPayload = .text(rawText)
+            }
+        }
+
+        self.activePayload = validatedPayload
+        self.activeSourceURLs = validURLs
+
+        hostView.configure(
+            items: items,
+            sourceURL: validURLs.first,
+            sourceURLs: validURLs,
+            sourceText: sourceText,
+            geometry: geometry,
+            onSelectItem: { [weak self] item in
+                guard let self, let active = self.activePayload else { return }
+                self.dispatchDropItem(item, payload: active)
+            },
+            onSelectSubOption: { [weak self] subOption in
+                guard let self, let active = self.activePayload else { return }
+                self.dispatchDropSubOption(subOption, payload: active)
+            },
+            onCancel: { [weak self] in
+                self?.onCancel?()
+            }
+        )
+    }
 
     /// Re-configures the active items, source URLs and action callbacks.
     public func configure(
@@ -111,6 +191,8 @@ public final class DragTargetView: NSView {
     ) {
         self.items = items
         self.geometry = geometry
+        self.onDropPayloadItem = nil
+        self.onDropPayloadSubOption = nil
         self.onDropItem = onDropItem
         self.onDropSubOption = onDropSubOption
         self.onCancel = onCancel
@@ -118,24 +200,23 @@ public final class DragTargetView: NSView {
         let effectiveURLs = !sourceURLs.isEmpty ? sourceURLs : (sourceURL != nil ? [sourceURL!] : [])
         let validURLs = DragSessionStateMachine.filterConvertibleFileURLs(effectiveURLs)
         self.activeSourceURLs = validURLs
+        self.activePayload = validURLs.isEmpty ? nil : .files(validURLs)
         let primaryURL = validURLs.first
 
         hostView.configure(
             items: items,
             sourceURL: primaryURL,
             sourceURLs: validURLs,
+            sourceText: nil,
             geometry: geometry,
             onSelectItem: { [weak self] item in
                 if !validURLs.isEmpty {
-                    self?.onDropItem?(validURLs, item)
-                    if case .format(let fmt) = item {
-                        self?.onDrop?(validURLs, fmt)
-                    }
+                    self?.dispatchDropItem(item, payload: .files(validURLs))
                 }
             },
             onSelectSubOption: { [weak self] subOption in
                 if !validURLs.isEmpty {
-                    self?.onDropSubOption?(validURLs, subOption)
+                    self?.dispatchDropSubOption(subOption, payload: .files(validURLs))
                 }
             },
             onCancel: { [weak self] in
@@ -194,23 +275,24 @@ public final class DragTargetView: NSView {
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let urls = resolveDraggedFileURLs(from: sender.draggingPasteboard)
-
-        guard !urls.isEmpty else {
+        guard let payload = resolveDraggedPayload(from: sender.draggingPasteboard) else {
             onCancel?()
             hostView.viewModel.clearHover()
             return false
+        }
+
+        let urls: [URL]
+        if case .files(let fileURLs) = payload {
+            urls = fileURLs
+        } else {
+            urls = []
         }
 
         switch hostView.viewModel.navigationLevel {
         case .main:
             if let hovered = hostView.viewModel.hoveredIndex, hovered >= 0, hovered < items.count {
                 let item = items[hovered]
-                onDropItem?(urls, item)
-
-                if case .format(let fmt) = item {
-                    onDrop?(urls, fmt)
-                }
+                dispatchDropItem(item, payload: payload)
                 hostView.viewModel.clearHover()
                 return true
             } else {
@@ -230,15 +312,12 @@ public final class DragTargetView: NSView {
                         hostView.viewModel.changePage(delta: 1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
                         return false
                     }
-                    onDropSubOption?(urls, subOption)
+                    dispatchDropSubOption(subOption, payload: payload)
                     hostView.viewModel.clearHover()
                     return true
                 } else if let hovered = hostView.viewModel.hoveredIndex, hovered >= 0, hovered < items.count {
                     let item = items[hovered]
-                    onDropItem?(urls, item)
-                    if case .format(let fmt) = item {
-                        onDrop?(urls, fmt)
-                    }
+                    dispatchDropItem(item, payload: payload)
                     hostView.viewModel.clearHover()
                     return true
                 } else {
@@ -250,7 +329,6 @@ public final class DragTargetView: NSView {
                 // Drill-down
                 if let subIdx = hostView.viewModel.hoveredSubIndex {
                     if subIdx == subOptions.count {
-                        // Back slice selected
                         hostView.viewModel.navigateBackToMain()
                         return false
                     } else if subIdx < subOptions.count {
@@ -262,7 +340,7 @@ public final class DragTargetView: NSView {
                             hostView.viewModel.changePage(delta: 1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
                             return false
                         }
-                        onDropSubOption?(urls, subOption)
+                        dispatchDropSubOption(subOption, payload: payload)
                         hostView.viewModel.clearHover()
                         return true
                     }
@@ -280,32 +358,60 @@ public final class DragTargetView: NSView {
 
     // MARK: - Private Helpers
 
-    private func resolveDraggedFileURLs(from pasteboard: NSPasteboard) -> [URL] {
-        let fileURLs = pasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL]
-        let validPboardURLs = DragSessionStateMachine.filterConvertibleFileURLs(fileURLs ?? [])
-        if !validPboardURLs.isEmpty {
-            return validPboardURLs
+    private func dispatchDropItem(_ item: LemonSliceItem, payload: DragPayload) {
+        onDropPayloadItem?(payload, item)
+        if case .files(let urls) = payload {
+            onDropItem?(urls, item)
+            if case .format(let fmt) = item {
+                onDrop?(urls, fmt)
+            }
+        }
+    }
+
+    private func dispatchDropSubOption(_ subOption: SubSliceOption, payload: DragPayload) {
+        onDropPayloadSubOption?(payload, subOption)
+        if case .files(let urls) = payload {
+            onDropSubOption?(urls, subOption)
+        }
+    }
+
+    private func resolveDraggedPayload(from pasteboard: NSPasteboard) -> DragPayload? {
+        let (pasteboardPayload, hasRejectedContent) = DragSessionStateMachine.readDragPayload(from: pasteboard)
+        if let pasteboardPayload {
+            return pasteboardPayload
         }
 
-        // Prevent fallback to activeSourceURLs when the pasteboard explicitly carries rejected URLs
-        // (such as remote web URLs or unsupported local file types).
-        if let anyURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
-           !anyURLs.isEmpty {
-            return []
+        // Suppress activePayload fallback when the pasteboard explicitly carries rejected content
+        if hasRejectedContent {
+            return nil
         }
 
-        return DragSessionStateMachine.filterConvertibleFileURLs(activeSourceURLs)
+        if let activePayload {
+            switch activePayload {
+            case .files(let urls):
+                let valid = DragSessionStateMachine.filterConvertibleFileURLs(urls)
+                return valid.isEmpty ? nil : .files(valid)
+            case .text(let rawText):
+                return rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .text(rawText)
+            }
+        }
+
+        let fallbackURLs = DragSessionStateMachine.filterConvertibleFileURLs(activeSourceURLs)
+        return fallbackURLs.isEmpty ? nil : .files(fallbackURLs)
     }
 
     private func updateHoverState(for sender: NSDraggingInfo) -> NSDragOperation {
-        let urls = resolveDraggedFileURLs(from: sender.draggingPasteboard)
-        guard !urls.isEmpty else {
+        guard let payload = resolveDraggedPayload(from: sender.draggingPasteboard) else {
             hostView.viewModel.cancelDwell()
             hostView.viewModel.clearHover()
             return []
+        }
+
+        let urls: [URL]
+        if case .files(let fileURLs) = payload {
+            urls = fileURLs
+        } else {
+            urls = []
         }
 
         let localPoint = convert(sender.draggingLocation, from: nil)
@@ -319,14 +425,15 @@ public final class DragTargetView: NSView {
             sourceURLs: urls
         )
 
+        let dragOp = Self.preferredDragOperation(for: sender.draggingSourceOperationMask)
         switch hostView.viewModel.navigationLevel {
         case .main:
             if hostView.viewModel.hoveredIndex != nil {
-                return .copy
+                return dragOp
             }
         case .subLayer:
             if hostView.viewModel.hoveredSubIndex != nil || hostView.viewModel.hoveredIndex != nil {
-                return .copy
+                return dragOp
             }
         }
         return []

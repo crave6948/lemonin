@@ -5,6 +5,7 @@ import Foundation
 public enum ClipboardContent: Sendable, Equatable {
     case fileURLs([URL])
     case rawImageData(Data)
+    case plainText(String)
     case empty
 }
 
@@ -13,6 +14,7 @@ public enum ClipboardContent: Sendable, Equatable {
 public protocol ClipboardManaging: Sendable {
     func copy(imageAt url: URL, isPersistent: Bool) throws
     func copy(fileAt url: URL) throws
+    func copy(text: String) throws
     func readContent() -> ClipboardContent
 }
 
@@ -52,14 +54,22 @@ public final class SystemClipboardManager: ClipboardManaging {
         }
     }
 
+    public func copy(text: String) throws {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let success = pasteboard.setString(text, forType: .string)
+        if !success {
+            throw PipelineError.clipboardOperationFailed(reason: "NSPasteboard setString failed.")
+        }
+    }
+
     public func readContent() -> ClipboardContent {
         let pasteboard = NSPasteboard.general
-        // 1. Check file URLs copied in Finder
-        if let fileURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+        // 1. Check file URLs copied in Finder (never fall through to filename string)
+        if let fileURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !fileURLs.isEmpty {
             let existingURLs = fileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
-            if !existingURLs.isEmpty {
-                return .fileURLs(existingURLs)
-            }
+            return existingURLs.isEmpty ? .empty : .fileURLs(existingURLs)
         }
 
         // 2. Check raw image data (PNG / TIFF / NSImage)
@@ -73,7 +83,13 @@ public final class SystemClipboardManager: ClipboardManaging {
             return .rawImageData(pngData)
         }
 
-        // 3. Fallback to empty
+        // 3. Check non-empty plain text
+        if let rawText = pasteboard.string(forType: .string),
+           !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .plainText(rawText)
+        }
+
+        // 4. Fallback to empty
         return .empty
     }
 }
@@ -93,8 +109,10 @@ public final class MockClipboardManager: ClipboardManaging {
 
     public private(set) var copiedImageRecords: [CopyRecord] = []
     public private(set) var copiedFileURLs: [URL] = []
+    public private(set) var copiedTexts: [String] = []
     public private(set) var copyImageCallCount: Int = 0
     public private(set) var copyFileCallCount: Int = 0
+    public private(set) var copyTextCallCount: Int = 0
     public var shouldThrow: Bool = false
     public var stagedContent: ClipboardContent = .empty
 
@@ -116,6 +134,14 @@ public final class MockClipboardManager: ClipboardManaging {
         copyFileCallCount += 1
     }
 
+    public func copy(text: String) throws {
+        if shouldThrow {
+            throw PipelineError.clipboardOperationFailed(reason: "Mock clipboard error")
+        }
+        copiedTexts.append(text)
+        copyTextCallCount += 1
+    }
+
     public func readContent() -> ClipboardContent {
         return stagedContent
     }
@@ -123,8 +149,10 @@ public final class MockClipboardManager: ClipboardManaging {
     public func reset() {
         copiedImageRecords.removeAll()
         copiedFileURLs.removeAll()
+        copiedTexts.removeAll()
         copyImageCallCount = 0
         copyFileCallCount = 0
+        copyTextCallCount = 0
         shouldThrow = false
         stagedContent = .empty
     }

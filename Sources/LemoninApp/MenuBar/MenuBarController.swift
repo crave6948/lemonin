@@ -121,8 +121,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         // 3. Convert from Clipboard Submenu
         let clipboardItem = NSMenuItem(title: "Convert from Clipboard", action: nil, keyEquivalent: "")
-        let clipboardTargets = clipboardConverter.availableTargets()
-        if clipboardTargets.isEmpty {
+        let clipboardContent = clipboardConverter.inspectContent()
+        let clipboardTargets = clipboardConverter.availableTargets(for: clipboardContent)
+        let clipboardPipelines = clipboardConverter.availablePipelines(for: clipboardContent)
+        if clipboardTargets.isEmpty && clipboardPipelines.isEmpty {
             clipboardItem.isEnabled = false
             let emptyItem = NSMenuItem(title: "No Convertible Content", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
@@ -136,6 +138,15 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                 let item = NSMenuItem(title: "To \(target.displayName)", action: #selector(convertClipboardAction(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = target
+                clipboardSubmenu.addItem(item)
+            }
+            if !clipboardTargets.isEmpty && !clipboardPipelines.isEmpty {
+                clipboardSubmenu.addItem(NSMenuItem.separator())
+            }
+            for pipeline in clipboardPipelines {
+                let item = NSMenuItem(title: pipeline.name, action: #selector(runClipboardPipelineAction(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = pipeline
                 clipboardSubmenu.addItem(item)
             }
             clipboardItem.submenu = clipboardSubmenu
@@ -239,12 +250,47 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         Task {
             do {
                 let result = try await clipboardConverter.convert(to: target, destinationFolder: nil)
-                recordLastConversion(sourceURL: result.sourceURL, outputURL: result.outputURL)
+                if !result.outputURLs.isEmpty {
+                    recordLastConversion(sourceURL: result.sourceURL, outputURL: result.outputURL)
+                }
                 SoundFeedback.shared.playSuccessSound()
             } catch {
                 print("❌ Clipboard conversion failed: \(error.localizedDescription)")
+                showErrorAlert(
+                    title: "Lemonin: Clipboard Conversion Failed",
+                    message: error.localizedDescription
+                )
             }
         }
+    }
+
+    @objc private func runClipboardPipelineAction(_ sender: NSMenuItem) {
+        guard let pipeline = sender.representedObject as? ConversionPipeline else { return }
+        Task {
+            do {
+                let result = try await clipboardConverter.execute(pipeline: pipeline, destinationFolder: nil)
+                if let firstSaved = result.savedOutputURLs.first {
+                    recordLastConversion(sourceURL: result.sourceURL, outputURL: firstSaved)
+                }
+                SoundFeedback.shared.playSuccessSound()
+            } catch {
+                print("❌ Clipboard pipeline execution failed: \(error.localizedDescription)")
+                showErrorAlert(
+                    title: "Lemonin: Clipboard Pipeline Failed",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func showErrorAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
     @objc private func runPipelineAction(_ sender: NSMenuItem) {
         guard let pipeline = sender.representedObject as? ConversionPipeline,
