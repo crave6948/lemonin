@@ -836,20 +836,55 @@ struct TextConversionTests {
             assert(FileManager.default.fileExists(atPath: exit15Marker.path), "onErrorCommand must trigger on exit 15")
         }
 
-        // 14. Quote-embedded placeholder detection & runtime rejection
+        // 14. Quote-embedded placeholder detection & runtime rejection (including Round 2 bypasses)
         assert(findQuoteEmbeddedPlaceholder(in: "echo \"Summary: {text}\"") == "{text}")
         assert(findQuoteEmbeddedPlaceholder(in: "printf '{\"text\":\"{text}\"}'") == "{text}")
         assert(findQuoteEmbeddedPlaceholder(in: "echo 'Failed {input}' >> error.log") == "{input}")
+        assert(findQuoteEmbeddedPlaceholder(in: #"printf '%s' $'it\'s {text}'"#) == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo $'{text}'") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo $\"{text}\"") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo ${text}") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: #"echo a\"{text}""#) == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: #"echo a\'{text}'"#) == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: #"echo \{text}"#) == "{text}")
         assert(findQuoteEmbeddedPlaceholder(in: "printf '%s' \"{text}\" {arguments}") == nil)
 
-        for unsafeCmd in ["echo \"Summary: {text}\"", "printf '{\"text\":\"{text}\"}'", "echo 'Failed {input}'"] {
+        // Ensure resolveCommandPlaceholders never strips escaped quotes like \"{text}"
+        let safeResolve = resolveCommandPlaceholders(
+            in: #"echo a\"{text}""#,
+            currentURL: sampleInput,
+            outputURL: outFile,
+            arguments: "",
+            resolvedText: "x; id"
+        )
+        assert(safeResolve == #"echo a\"{text}""#, "Unsafe backslash-quote template must never unwrap quotes: \(safeResolve)")
+
+        let unsafeCases: [(command: String, arguments: String)] = [
+            ("echo \"Summary: {text}\"", ""),
+            ("printf '{\"text\":\"{text}\"}'", ""),
+            ("echo 'Failed {input}'", ""),
+            (#"printf '%s' "Summary: {arguments}""#, "{text}"),
+            (#"echo "prefix"#, #"{text}""#),
+            (#"printf '%s' $'it\'s {text}'"#, ""),
+            ("echo $'{text}'", ""),
+            ("echo $\"{text}\"", ""),
+            ("echo ${text}", ""),
+            (#"echo a\"{text}""#, ""),
+            (#"echo a\'{text}'"#, ""),
+            (#"echo \{text}"#, "")
+        ]
+        for (unsafeCmd, unsafeArgs) in unsafeCases {
             let unsafePipeline = ConversionPipeline(
                 name: "Unsafe Quoted",
-                steps: [.runCommand(config: CommandStepConfig(command: unsafeCmd, outputMode: .stdoutText))]
+                steps: [.runCommand(config: CommandStepConfig(
+                    command: unsafeCmd,
+                    customArguments: unsafeArgs,
+                    outputMode: .stdoutText
+                ))]
             )
             do {
                 _ = try await engine.execute(pipeline: unsafePipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
-                fatalError("Quote-embedded placeholder must be rejected: \(unsafeCmd)")
+                fatalError("Quote-embedded placeholder must be rejected: \(unsafeCmd) / \(unsafeArgs)")
             } catch PipelineError.stepFailed(_, _, let reason) {
                 assert(reason.contains("cannot be embedded inside a quoted string"), "Unexpected reason: \(reason)")
             }
@@ -1061,6 +1096,13 @@ struct TextConversionTests {
         assert(!PipelineBuilderHelper.validateCommandTemplate("echo \"Summary: {text}\"").isValid)
         assert(!PipelineBuilderHelper.validateCommandTemplate("printf '{\"text\":\"{text}\"}'").isValid)
         assert(!PipelineBuilderHelper.validateCommandTemplate("echo 'Failed {input}'").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate(#"printf '%s' $'it\'s {text}'"#).isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo $'{text}'").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo $\"{text}\"").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo ${text}").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo a\"{text}""#).isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo a\'{text}'"#).isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo \{text}"#).isValid)
 
         let pdfClipboardSteps = PipelineBuilderHelper.normalizeSimpleModeSteps([
             .convert(target: .pdf, saveOutput: true),

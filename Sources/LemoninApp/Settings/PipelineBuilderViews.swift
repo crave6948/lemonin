@@ -881,9 +881,21 @@ public final class CommandStepBuilderViewModel: ObservableObject {
     public init() {}
 
     public var embeddedQuotedPlaceholder: String? {
-        findQuoteEmbeddedPlaceholder(in: command)
-            ?? findQuoteEmbeddedPlaceholder(in: customArguments)
-            ?? findQuoteEmbeddedPlaceholder(in: onErrorCommand)
+        let expandedCommand = expandCommandArguments(in: command, arguments: customArguments)
+        if let embedded = findQuoteEmbeddedPlaceholder(in: expandedCommand) {
+            return embedded
+        }
+        if let embedded = findQuoteEmbeddedPlaceholder(in: customArguments) {
+            return embedded
+        }
+        let trimmedOnErr = onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedOnErr.isEmpty {
+            let expandedOnErr = expandCommandArguments(in: trimmedOnErr, arguments: customArguments)
+            if let embedded = findQuoteEmbeddedPlaceholder(in: expandedOnErr) {
+                return embedded
+            }
+        }
+        return nil
     }
 
     public var isValid: Bool {

@@ -190,7 +190,8 @@ public struct PipelineEngine: Sendable {
                     config.command,
                     config.customArguments,
                     config.expectedOutputPath ?? "",
-                    config.workingDirectory ?? ""
+                    config.workingDirectory ?? "",
+                    config.onErrorCommand ?? ""
                 ]
                 if !hasActiveArtifact,
                    templatesToInspect.contains(where: { tmpl in artifactTokens.contains(where: { tmpl.contains($0) }) }) {
@@ -201,7 +202,16 @@ public struct PipelineEngine: Sendable {
                     )
                 }
 
-                for templateToCheck in [config.command, config.customArguments, config.onErrorCommand ?? ""] {
+                let expandedCommand = expandCommandArguments(in: config.command, arguments: config.customArguments)
+                let expandedOnError: String
+                if let onErr = config.onErrorCommand,
+                   !onErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    expandedOnError = expandCommandArguments(in: onErr, arguments: config.customArguments)
+                } else {
+                    expandedOnError = ""
+                }
+
+                for templateToCheck in [expandedCommand, config.customArguments, expandedOnError] {
                     if let embedded = findQuoteEmbeddedPlaceholder(in: templateToCheck) {
                         throw PipelineError.stepFailed(
                             stepIndex: index,
@@ -831,87 +841,226 @@ extension ConversionEngine {
 
 // MARK: - Shell Process & Placeholder Utilities
 
-/// Returns the first shell-escaped placeholder embedded inside a larger single- or double-quoted string, if any.
-public func findQuoteEmbeddedPlaceholder(in template: String) -> String? {
+/// Expands `{arguments}` in a command template (or appends non-empty arguments if `{arguments}` is omitted).
+public func expandCommandArguments(in template: String, arguments: String) -> String {
+    if template.contains("{arguments}") {
+        return template.replacingOccurrences(of: "{arguments}", with: arguments)
+    }
+    let trimmedArgs = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedArgs.isEmpty {
+        return template + " " + trimmedArgs
+    }
+    return template
+}
+
+private func scanCommandTemplate(
+    _ template: String,
+    replacements: [String: String]
+) -> (resolved: String, quoteEmbeddedPlaceholder: String?) {
     let placeholders = ["{input}", "{output}", "{filename}", "{ext}", "{dir}", "{text}"]
     enum QuoteState {
         case unquoted
         case singleQuoted
+        case ansiCSingleQuoted
         case doubleQuoted
     }
 
+    var result = ""
+    result.reserveCapacity(template.count)
+
     var state: QuoteState = .unquoted
+    var inBackticks = false
     var index = template.startIndex
 
     while index < template.endIndex {
         let ch = template[index]
         switch state {
         case .unquoted:
+            if ch == "`" {
+                inBackticks.toggle()
+                result.append(ch)
+                index = template.index(after: index)
+                continue
+            }
             if ch == "\\" {
                 let next = template.index(after: index)
-                index = next < template.endIndex ? template.index(after: next) : next
+                if next < template.endIndex {
+                    for p in placeholders {
+                        if template[next...].hasPrefix(p)
+                            || template[next...].hasPrefix("'\(p)")
+                            || template[next...].hasPrefix("\"\(p)") {
+                            return (template, p)
+                        }
+                    }
+                    result.append(ch)
+                    result.append(template[next])
+                    index = template.index(after: next)
+                } else {
+                    result.append(ch)
+                    index = next
+                }
+                continue
+            }
+            if ch == "$" {
+                let next = template.index(after: index)
+                if next < template.endIndex {
+                    if template[next] == "'" {
+                        result.append("$'")
+                        state = .ansiCSingleQuoted
+                        index = template.index(after: next)
+                        continue
+                    }
+                    if template[next] == "\"" {
+                        result.append("$\"")
+                        state = .doubleQuoted
+                        index = template.index(after: next)
+                        continue
+                    }
+                    for p in placeholders where template[next...].hasPrefix(p) {
+                        return (template, p)
+                    }
+                }
+                result.append(ch)
+                index = next
                 continue
             }
             if ch == "'" {
-                var matchedExact = false
-                for p in placeholders where template[index...].hasPrefix("'\(p)'") {
-                    index = template.index(index, offsetBy: p.count + 2)
-                    matchedExact = true
-                    break
+                if !inBackticks {
+                    var matchedExact = false
+                    for p in placeholders where template[index...].hasPrefix("'\(p)'") {
+                        result.append(replacements[p] ?? "'\(p)'")
+                        index = template.index(index, offsetBy: p.count + 2)
+                        matchedExact = true
+                        break
+                    }
+                    if matchedExact { continue }
                 }
-                if matchedExact { continue }
+                result.append(ch)
                 state = .singleQuoted
                 index = template.index(after: index)
                 continue
             }
             if ch == "\"" {
-                var matchedExact = false
-                for p in placeholders where template[index...].hasPrefix("\"\(p)\"") {
-                    index = template.index(index, offsetBy: p.count + 2)
-                    matchedExact = true
-                    break
+                if !inBackticks {
+                    var matchedExact = false
+                    for p in placeholders where template[index...].hasPrefix("\"\(p)\"") {
+                        result.append(replacements[p] ?? "\"\(p)\"")
+                        index = template.index(index, offsetBy: p.count + 2)
+                        matchedExact = true
+                        break
+                    }
+                    if matchedExact { continue }
                 }
-                if matchedExact { continue }
+                result.append(ch)
                 state = .doubleQuoted
                 index = template.index(after: index)
                 continue
             }
+            if ch == "{" {
+                var matched = false
+                for p in placeholders where template[index...].hasPrefix(p) {
+                    if inBackticks {
+                        return (template, p)
+                    }
+                    result.append(replacements[p] ?? p)
+                    index = template.index(index, offsetBy: p.count)
+                    matched = true
+                    break
+                }
+                if matched { continue }
+            }
+            result.append(ch)
             index = template.index(after: index)
 
         case .singleQuoted:
             if ch == "'" {
+                result.append(ch)
                 state = .unquoted
                 index = template.index(after: index)
                 continue
             }
             if ch == "{" {
                 for p in placeholders where template[index...].hasPrefix(p) {
-                    return p
+                    return (template, p)
                 }
             }
+            result.append(ch)
+            index = template.index(after: index)
+
+        case .ansiCSingleQuoted:
+            if ch == "\\" {
+                let next = template.index(after: index)
+                if next < template.endIndex {
+                    for p in placeholders where template[next...].hasPrefix(p) {
+                        return (template, p)
+                    }
+                    result.append(ch)
+                    result.append(template[next])
+                    index = template.index(after: next)
+                } else {
+                    result.append(ch)
+                    index = next
+                }
+                continue
+            }
+            if ch == "'" {
+                result.append(ch)
+                state = .unquoted
+                index = template.index(after: index)
+                continue
+            }
+            if ch == "{" {
+                for p in placeholders where template[index...].hasPrefix(p) {
+                    return (template, p)
+                }
+            }
+            result.append(ch)
             index = template.index(after: index)
 
         case .doubleQuoted:
+            if ch == "`" {
+                inBackticks.toggle()
+                result.append(ch)
+                index = template.index(after: index)
+                continue
+            }
             if ch == "\\" {
                 let next = template.index(after: index)
-                index = next < template.endIndex ? template.index(after: next) : next
+                if next < template.endIndex {
+                    for p in placeholders where template[next...].hasPrefix(p) {
+                        return (template, p)
+                    }
+                    result.append(ch)
+                    result.append(template[next])
+                    index = template.index(after: next)
+                } else {
+                    result.append(ch)
+                    index = next
+                }
                 continue
             }
             if ch == "\"" {
+                result.append(ch)
                 state = .unquoted
                 index = template.index(after: index)
                 continue
             }
             if ch == "{" {
                 for p in placeholders where template[index...].hasPrefix(p) {
-                    return p
+                    return (template, p)
                 }
             }
+            result.append(ch)
             index = template.index(after: index)
         }
     }
 
-    return nil
+    return (result, nil)
+}
+
+/// Returns the first shell-escaped placeholder embedded inside an unsafe quote, escape, or backtick context, if any.
+public func findQuoteEmbeddedPlaceholder(in template: String) -> String? {
+    scanCommandTemplate(template, replacements: [:]).quoteEmbeddedPlaceholder
 }
 
 /// Safely escapes a string for use as a single POSIX shell argument.
@@ -948,7 +1097,7 @@ private func replacePlaceholdersSinglePass(
     return result
 }
 
-/// Resolves placeholders for a shell command in a single linear pass, applying POSIX escaping to file paths and text.
+/// Resolves placeholders for a shell command in a single quote-aware pass, applying POSIX escaping to file paths and text.
 public func resolveCommandPlaceholders(
     in template: String,
     currentURL: URL,
@@ -968,36 +1117,25 @@ public func resolveCommandPlaceholders(
     let escapedDir = shellEscape(dir)
 
     // 1. Resolve {arguments} on the raw template first (never re-scan substituted values)
-    var working = template
-    if working.contains("{arguments}") {
-        working = working.replacingOccurrences(of: "{arguments}", with: arguments)
-    } else {
-        let trimmedArgs = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedArgs.isEmpty {
-            working += " " + trimmedArgs
-        }
-    }
+    let working = expandCommandArguments(in: template, arguments: arguments)
 
-    // 2. Normalize exact quote wrappers on the template before substitution
-    var tokens: [(placeholder: String, value: String)] = [
-        ("{input}", escapedInput),
-        ("{output}", escapedOutput),
-        ("{filename}", escapedFilename),
-        ("{ext}", escapedExt),
-        ("{dir}", escapedDir)
+    // 2. Quote-aware single-pass validation, exact-quote unwrapping, and placeholder substitution
+    var tokenMap: [String: String] = [
+        "{input}": escapedInput,
+        "{output}": escapedOutput,
+        "{filename}": escapedFilename,
+        "{ext}": escapedExt,
+        "{dir}": escapedDir
     ]
     if let resolvedText {
-        tokens.append(("{text}", shellEscape(resolvedText)))
+        tokenMap["{text}"] = shellEscape(resolvedText)
     }
 
-    for (placeholder, _) in tokens {
-        working = working
-            .replacingOccurrences(of: "\"\(placeholder)\"", with: placeholder)
-            .replacingOccurrences(of: "'\(placeholder)'", with: placeholder)
+    let scan = scanCommandTemplate(working, replacements: tokenMap)
+    if scan.quoteEmbeddedPlaceholder != nil {
+        return working
     }
-
-    // 3. Single-pass linear scan so substituted values are never re-scanned
-    return replacePlaceholdersSinglePass(in: working, replacements: tokens)
+    return scan.resolved
 }
 
 /// Resolves placeholders as raw filesystem paths for Swift FileManager (NO QUOTES).
@@ -1153,22 +1291,28 @@ private final class TerminationState: @unchecked Sendable {
 }
 
 private final class ProcessCancellationState: @unchecked Sendable {
+    private enum LifecycleState {
+        case attached
+        case launching
+        case launched
+        case cancelled
+    }
+
     private let lock = NSLock()
-    private var cancelled = false
-    private var launched = false
+    private var lifecycle: LifecycleState = .attached
     private var process: Process?
     private var continuationBox: ResumeBox<ShellProcessResult>?
 
     var isCancelled: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return cancelled
+        return lifecycle == .cancelled
     }
 
     func attach(process: Process, continuation: ResumeBox<ShellProcessResult>) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if cancelled {
+        if lifecycle == .cancelled {
             return false
         }
         self.process = process
@@ -1176,22 +1320,41 @@ private final class ProcessCancellationState: @unchecked Sendable {
         return true
     }
 
+    func beginLaunch() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard lifecycle == .attached else { return false }
+        lifecycle = .launching
+        return true
+    }
+
+    func abortLaunch() {
+        lock.lock()
+        if lifecycle == .launching {
+            lifecycle = .attached
+        }
+        lock.unlock()
+    }
+
     func markLaunched() {
         lock.lock()
-        launched = true
-        let shouldTerminate = cancelled
+        let wasCancelled = (lifecycle == .cancelled)
+        if !wasCancelled {
+            lifecycle = .launched
+        }
         let proc = process
         lock.unlock()
 
-        if shouldTerminate, let proc, proc.isRunning {
+        if wasCancelled, let proc, proc.isRunning {
             proc.terminate()
         }
     }
 
     func cancel() {
         lock.lock()
-        cancelled = true
-        let proc = launched ? process : nil
+        let shouldTerminate = (lifecycle == .launched)
+        lifecycle = .cancelled
+        let proc = shouldTerminate ? process : nil
         let box = continuationBox
         lock.unlock()
 
@@ -1258,7 +1421,8 @@ public func runShellProcessDetailed(
             let terminationState = TerminationState()
             let group = DispatchGroup()
 
-            if cancelState.isCancelled || Task.isCancelled {
+            guard cancelState.beginLaunch(), !Task.isCancelled else {
+                cancelState.abortLaunch()
                 continuationBox.resume(with: .failure(CancellationError()))
                 return
             }
@@ -1272,6 +1436,7 @@ public func runShellProcessDetailed(
             do {
                 try process.run()
             } catch {
+                cancelState.abortLaunch()
                 process.terminationHandler = nil
                 group.leave()
                 continuationBox.resume(with: .failure(error))
