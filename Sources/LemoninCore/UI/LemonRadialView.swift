@@ -7,6 +7,7 @@ public struct LemonRadialView: View {
     public let items: [LemonSliceItem]
     public let sourceURL: URL?
     public let sourceURLs: [URL]
+    public let sourceText: String?
     public let geometry: RadialMenuGeometry
     public var onSelectItem: ((LemonSliceItem) -> Void)?
     public var onSelect: ((TargetFormat) -> Void)?
@@ -29,6 +30,25 @@ public struct LemonRadialView: View {
         return []
     }
 
+    /// Formats a compact single-line preview snippet for dragged text in the center hub.
+    public static func previewSnippet(for text: String, maxLength: Int = 18) -> String {
+        let lines = text.components(separatedBy: .newlines)
+        guard let firstNonEmpty = lines
+            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { !$0.isEmpty }) else {
+            return "Text"
+        }
+        let collapsed = firstNonEmpty
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !collapsed.isEmpty else { return "Text" }
+        if collapsed.count <= maxLength {
+            return collapsed
+        }
+        return String(collapsed.prefix(max(1, maxLength))) + "…"
+    }
+
     // MARK: - Initializers
 
     /// Primary initializer with LemonSliceItems creating its own view model.
@@ -36,6 +56,7 @@ public struct LemonRadialView: View {
         items: [LemonSliceItem],
         sourceURL: URL? = nil,
         sourceURLs: [URL] = [],
+        sourceText: String? = nil,
         geometry: RadialMenuGeometry = RadialMenuGeometry(),
         onSelectItem: ((LemonSliceItem) -> Void)? = nil,
         onSelect: ((TargetFormat) -> Void)? = nil,
@@ -46,6 +67,7 @@ public struct LemonRadialView: View {
             items: items,
             sourceURL: sourceURL,
             sourceURLs: sourceURLs,
+            sourceText: sourceText,
             geometry: geometry,
             viewModel: LemonRadialViewModel(),
             onSelectItem: onSelectItem,
@@ -60,6 +82,7 @@ public struct LemonRadialView: View {
         items: [LemonSliceItem],
         sourceURL: URL? = nil,
         sourceURLs: [URL] = [],
+        sourceText: String? = nil,
         geometry: RadialMenuGeometry = RadialMenuGeometry(),
         viewModel: LemonRadialViewModel,
         onSelectItem: ((LemonSliceItem) -> Void)? = nil,
@@ -70,6 +93,7 @@ public struct LemonRadialView: View {
         self.items = items
         self.sourceURL = sourceURL
         self.sourceURLs = sourceURLs
+        self.sourceText = sourceText
         self.geometry = geometry
         self.viewModel = viewModel
         self.onSelectItem = onSelectItem
@@ -91,6 +115,7 @@ public struct LemonRadialView: View {
             items: slices.map { .format($0) },
             sourceURL: sourceURL,
             sourceURLs: sourceURLs,
+            sourceText: nil,
             geometry: geometry,
             viewModel: LemonRadialViewModel(),
             onSelectItem: nil,
@@ -114,6 +139,7 @@ public struct LemonRadialView: View {
             items: slices.map { .format($0) },
             sourceURL: sourceURL,
             sourceURLs: sourceURLs,
+            sourceText: nil,
             geometry: geometry,
             viewModel: viewModel,
             onSelectItem: nil,
@@ -446,6 +472,17 @@ public struct LemonRadialView: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .frame(maxWidth: hubRadius * 1.6)
+                    } else if let rawText = sourceText,
+                              !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Image(systemName: "doc.plaintext")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.accentColor)
+                        Text(Self.previewSnippet(for: rawText))
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                             .frame(maxWidth: hubRadius * 1.6)
                     } else {
                         Image(systemName: "xmark")

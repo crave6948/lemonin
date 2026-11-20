@@ -97,8 +97,59 @@ public final class ClipboardConverter: Sendable {
         case .rawImageData(let data):
             guard !data.isEmpty else { return [] }
             return [.png, .jpeg, .webp, .pdf, .heic, .tiff]
+        case .plainText(let text):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+            return [.txt, .md, .pdf]
         case .empty:
             return []
+        }
+    }
+
+    /// Returns enabled text pipelines when the clipboard holds non-empty plain text.
+    public func availablePipelines() -> [ConversionPipeline] {
+        let content = inspectContent()
+        switch content {
+        case .plainText(let text):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+            return preferences.enabledPipelines(for: .text)
+        case .fileURLs, .rawImageData, .empty:
+            return []
+        }
+    }
+
+    /// Executes a text-capable pipeline on plain text currently in the clipboard.
+    public func execute(
+        pipeline: ConversionPipeline,
+        destinationFolder: URL? = nil
+    ) async throws -> PipelineExecutionResult {
+        let content = inspectContent()
+        guard case .plainText(let text) = content,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ClipboardConversionError.emptyClipboard
+        }
+
+        let staged: StagedTextFile
+        do {
+            staged = try TextStaging.stage(text, prefix: "Clipboard")
+        } catch {
+            throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+        }
+        defer { staged.cleanup() }
+
+        let effectiveDestination = destinationFolder ?? preferences.configuredOutputFolderURL
+
+        do {
+            return try await engine.execute(
+                pipeline: pipeline,
+                sourceURL: staged.fileURL,
+                destinationFolder: effectiveDestination,
+                isSourcePersistent: false,
+                clipboardManager: clipboardManager
+            )
+        } catch let pError as PipelineError {
+            throw pError
+        } catch {
+            throw ClipboardConversionError.conversionFailed(error.localizedDescription)
         }
     }
 
@@ -155,6 +206,39 @@ public final class ClipboardConverter: Sendable {
                     destinationFolder: effectiveDestination
                 )
                 return ConversionResult(sourceURL: tempFileURL, outputURL: outputURL)
+            } catch let error as ConversionError {
+                switch error {
+                case .corruptedInputFile:
+                    throw ClipboardConversionError.corruptedData
+                default:
+                    throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+                }
+            } catch {
+                throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+            }
+
+        case .plainText(let text):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ClipboardConversionError.emptyClipboard
+            }
+
+            let staged: StagedTextFile
+            do {
+                staged = try TextStaging.stage(text, prefix: "Clipboard")
+            } catch {
+                throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+            }
+            defer { staged.cleanup() }
+
+            let effectiveDestination = destinationFolder ?? preferences.configuredOutputFolderURL
+
+            do {
+                let outputURL = try await engine.convert(
+                    from: staged.fileURL,
+                    to: target,
+                    destinationFolder: effectiveDestination
+                )
+                return ConversionResult(sourceURL: staged.fileURL, outputURL: outputURL)
             } catch let error as ConversionError {
                 switch error {
                 case .corruptedInputFile:

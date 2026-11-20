@@ -25,6 +25,23 @@ public enum PipelineAction: String, Codable, Sendable, CaseIterable, Identifiabl
     }
 }
 
+/// Controls what output a custom shell command step produces.
+public enum CommandOutputMode: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
+    case file = "file"
+    case stdoutText = "stdout"
+    case none = "none"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .file: return "File"
+        case .stdoutText: return "Text (stdout)"
+        case .none: return "No Output"
+        }
+    }
+}
+
 /// Configuration for a custom terminal/shell command step.
 public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
@@ -36,21 +53,25 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
 
     /// Indicates whether the command produces the final file directly on disk (true)
     /// or produces a temp file that Lemonin should manage and persist (false).
+    /// Always forced to false when `outputMode != .file`.
     public var isDirectOutput: Bool
 
     /// Path or pattern where the output file is created (e.g. "{dir}/{filename}_fixed.mp4" or "{filename}_optimized.webp").
-    /// Required when `isDirectOutput` is true.
+    /// Required when `outputMode == .file && isDirectOutput`.
     public var expectedOutputPath: String?
 
-    /// Working directory for command execution. If nil or empty, defaults to current file's directory ({dir}).
+    /// Working directory for command execution. If nil or empty, defaults to current persistent directory ({dir}).
     public var workingDirectory: String?
 
     /// Optional shell command to run if the main command fails (exitCode != 0).
     /// Note: Will NOT be triggered if execution was cancelled.
     public var onErrorCommand: String?
 
+    /// Output handling mode for this command step.
+    public var outputMode: CommandOutputMode
+
     private enum CodingKeys: String, CodingKey {
-        case id, command, customArguments, isDirectOutput, expectedOutputPath, workingDirectory, onErrorCommand
+        case id, command, customArguments, isDirectOutput, expectedOutputPath, workingDirectory, onErrorCommand, outputMode
     }
 
     public init(
@@ -60,12 +81,14 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
         isDirectOutput: Bool = false,
         expectedOutputPath: String? = nil,
         workingDirectory: String? = nil,
-        onErrorCommand: String? = nil
+        onErrorCommand: String? = nil,
+        outputMode: CommandOutputMode = .file
     ) {
         self.id = id
         self.command = command
         self.customArguments = customArguments
-        self.isDirectOutput = isDirectOutput
+        self.outputMode = outputMode
+        self.isDirectOutput = (outputMode == .file) ? isDirectOutput : false
         self.expectedOutputPath = expectedOutputPath
         self.workingDirectory = workingDirectory
         self.onErrorCommand = onErrorCommand
@@ -76,7 +99,10 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
         self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
         self.command = try container.decode(String.self, forKey: .command)
         self.customArguments = (try? container.decodeIfPresent(String.self, forKey: .customArguments)) ?? ""
-        self.isDirectOutput = (try? container.decodeIfPresent(Bool.self, forKey: .isDirectOutput)) ?? false
+        let decodedMode = (try? container.decodeIfPresent(CommandOutputMode.self, forKey: .outputMode)) ?? .file
+        self.outputMode = decodedMode
+        let decodedDirect = (try? container.decodeIfPresent(Bool.self, forKey: .isDirectOutput)) ?? false
+        self.isDirectOutput = (decodedMode == .file) ? decodedDirect : false
         self.expectedOutputPath = try? container.decodeIfPresent(String.self, forKey: .expectedOutputPath)
         self.workingDirectory = try? container.decodeIfPresent(String.self, forKey: .workingDirectory)
         self.onErrorCommand = try? container.decodeIfPresent(String.self, forKey: .onErrorCommand)
@@ -90,6 +116,9 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
             try container.encode(customArguments, forKey: .customArguments)
         }
         try container.encode(isDirectOutput, forKey: .isDirectOutput)
+        if outputMode != .file {
+            try container.encode(outputMode, forKey: .outputMode)
+        }
         if let expected = expectedOutputPath, !expected.isEmpty {
             try container.encode(expected, forKey: .expectedOutputPath)
         }
@@ -172,6 +201,7 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
         case expectedOutputPath
         case workingDirectory
         case onErrorCommand
+        case outputMode
         // For legacy nested
         case kind
     }
@@ -203,6 +233,7 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
                 let expectedPath = try? container.decodeIfPresent(String.self, forKey: .expectedOutputPath)
                 let workDir = try? container.decodeIfPresent(String.self, forKey: .workingDirectory)
                 let onErr = try? container.decodeIfPresent(String.self, forKey: .onErrorCommand)
+                let outputMode = (try? container.decodeIfPresent(CommandOutputMode.self, forKey: .outputMode)) ?? .file
                 let config = CommandStepConfig(
                     id: UUID(),
                     command: command,
@@ -210,7 +241,8 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
                     isDirectOutput: isDirect,
                     expectedOutputPath: expectedPath,
                     workingDirectory: workDir,
-                    onErrorCommand: onErr
+                    onErrorCommand: onErr,
+                    outputMode: outputMode
                 )
                 self.kind = .runCommand(config: config)
 
@@ -252,6 +284,9 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
             try container.encode("runCommand", forKey: .type)
             try container.encode(config.command, forKey: .command)
             try container.encode(config.isDirectOutput, forKey: .isDirectOutput)
+            if config.outputMode != .file {
+                try container.encode(config.outputMode, forKey: .outputMode)
+            }
             if !config.customArguments.isEmpty {
                 try container.encode(config.customArguments, forKey: .customArguments)
             }
@@ -501,19 +536,25 @@ public struct PipelineExecutionResult: Sendable, Equatable {
     public let finalURL: URL
     public let savedOutputURLs: [URL]
     public let executedStepsCount: Int
+    public let hasOutputFile: Bool
+    public let producedText: String?
 
     public init(
         pipelineID: String,
         sourceURL: URL,
         finalURL: URL,
         savedOutputURLs: [URL],
-        executedStepsCount: Int
+        executedStepsCount: Int,
+        hasOutputFile: Bool = true,
+        producedText: String? = nil
     ) {
         self.pipelineID = pipelineID
         self.sourceURL = sourceURL
         self.finalURL = finalURL
         self.savedOutputURLs = savedOutputURLs
         self.executedStepsCount = executedStepsCount
+        self.hasOutputFile = hasOutputFile
+        self.producedText = producedText
     }
 }
 

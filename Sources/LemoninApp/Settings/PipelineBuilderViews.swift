@@ -222,9 +222,9 @@ public struct SimplePipelineBuilderView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            // Section 1: Source Files Trigger ("When dragging files:")
+            // Section 1: Source Trigger ("When dragging files or text:")
             VStack(alignment: .leading, spacing: 8) {
-                Label("When dragging files:", systemImage: "hand.draw")
+                Label("When dragging files or text:", systemImage: "hand.draw")
                     .font(.subheadline.weight(.semibold))
 
                 HStack(spacing: 8) {
@@ -499,7 +499,7 @@ public struct AdvancedPipelineBuilderView: View {
 
             // Applicable Sources
             VStack(alignment: .leading, spacing: 8) {
-                Text("Applicable Source Files").font(.subheadline).fontWeight(.semibold)
+                Text("Applicable Sources").font(.subheadline).fontWeight(.semibold)
                 HStack(spacing: 12) {
                     ForEach(SourceCategory.allCases.filter { $0 != .unknown }, id: \.self) { category in
                         let isSelected = viewModel.selectedCategories.contains(category)
@@ -570,13 +570,7 @@ public struct AdvancedPipelineBuilderView: View {
                                 }
 
                                 if case .runCommand(let config) = step.kind {
-                                    Text(config.isDirectOutput ? "Direct" : "Temp")
-                                        .font(.system(size: 11))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(config.isDirectOutput ? Color.blue.opacity(0.15) : Color.purple.opacity(0.15))
-                                        .foregroundColor(config.isDirectOutput ? .blue : .purple)
-                                        .cornerRadius(4)
+                                    CommandOutputBadge(config: config)
                                 }
 
                                 Spacer()
@@ -643,13 +637,44 @@ public struct AdvancedPipelineBuilderView: View {
     }
 }
 
+private struct CommandOutputBadge: View {
+    let config: CommandStepConfig
+
+    private var badgeText: String {
+        switch config.outputMode {
+        case .file: return config.isDirectOutput ? "Direct" : "Temp"
+        case .stdoutText: return "Stdout"
+        case .none: return "No Output"
+        }
+    }
+
+    private var badgeColor: Color {
+        switch config.outputMode {
+        case .file: return config.isDirectOutput ? .blue : .purple
+        case .stdoutText: return .teal
+        case .none: return .secondary
+        }
+    }
+
+    var body: some View {
+        Text(badgeText)
+            .font(.system(size: 11))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(badgeColor.opacity(0.15))
+            .foregroundColor(badgeColor)
+            .cornerRadius(4)
+    }
+}
+
 // MARK: - Simple Command Step ViewModel & Sheet
 
 @MainActor
 public final class SimpleCommandStepViewModel: ObservableObject {
     @Published public var command: String = ""
     @Published public var selectedExtension: String = "mp4"
-    public let availableExtensions: [String] = ["mp4", "gif", "webp", "png", "jpg", "pdf"]
+    @Published public var outputMode: CommandOutputMode = .file
+    public let availableExtensions: [String] = ["mp4", "gif", "webp", "png", "jpg", "pdf", "txt", "md"]
 
     public init() {}
 }
@@ -684,75 +709,121 @@ public struct SimpleCommandStepSheet: View {
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 16) {
-                // Command input
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Command Template:")
-                        .font(.caption)
-                        .fontWeight(.medium)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Output Mode Picker
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Output Mode:")
+                            .font(.caption)
+                            .fontWeight(.medium)
 
-                    TextField("ffmpeg -i {input} -vf fps=10 {output}", text: $viewModel.command)
+                        Picker("Output Mode", selection: $viewModel.outputMode) {
+                            ForEach(CommandOutputMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    // Command input
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Command Template:")
+                            .font(.caption)
+                            .fontWeight(.medium)
+
+                        TextField(
+                            viewModel.outputMode == .stdoutText
+                                ? "printf '%s' {text} | tr '[:lower:]' '[:upper:]'"
+                                : (viewModel.outputMode == .none ? "curl -X POST -d \"$LEMONIN_TEXT\" https://example.com" : "ffmpeg -i {input} -vf fps=10 {output}"),
+                            text: $viewModel.command
+                        )
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
-                }
-
-                // Quick Insert Chips
-                HStack(spacing: 8) {
-                    Text("Insert:")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
-                    Button("+ Input ({input})") {
-                        if !viewModel.command.contains("{input}") {
-                            viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{input}"
-                        }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
 
-                    Button("+ Output ({output})") {
-                        if !viewModel.command.contains("{output}") {
-                            viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{output}"
+                    // Quick Insert Chips
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("Insert:")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+
+                            Button("+ Input ({input})") {
+                                if !viewModel.command.contains("{input}") {
+                                    viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{input}"
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("+ Text ({text})") {
+                                if !viewModel.command.contains("{text}") {
+                                    viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{text}"
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            if viewModel.outputMode == .file {
+                                Button("+ Output ({output})") {
+                                    if !viewModel.command.contains("{output}") {
+                                        viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{output}"
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
 
-                // Live Validation Warning Banner
-                let validation = PipelineBuilderHelper.validateCommandTemplate(viewModel.command)
-                if validation.isMissingInput {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text(validation.warningMessage ?? "Missing {input}")
+                        Text("Use {text} as a standalone shell token, or \"$LEMONIN_TEXT\" inside double-quoted/JSON strings.")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+
+                    // Live Validation Warning Banner
+                    let validation = PipelineBuilderHelper.validateCommandTemplate(viewModel.command)
+                    if validation.isMissingInput {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                            Text(validation.warningMessage ?? "Missing {input}")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.12))
+                        .cornerRadius(6)
+                    }
+
+                    // Output Format Selection (File mode only)
+                    if viewModel.outputMode == .file {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Output Format:")
+                                .font(.caption)
+                                .fontWeight(.medium)
+
+                            Picker("", selection: $viewModel.selectedExtension) {
+                                Text("Same as original / Auto").tag("")
+                                ForEach(viewModel.availableExtensions, id: \.self) { ext in
+                                    Text(ext.uppercased()).tag(ext)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                        }
+                    } else if viewModel.outputMode == .stdoutText {
+                        Text("Captures UTF-8 stdout as text (auto-copies to clipboard if this is the final step).")
                             .font(.caption)
-                            .foregroundColor(.orange)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Text("Runs for side effects only (exit code 0 succeeds with no output file).")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.12))
-                    .cornerRadius(6)
                 }
-
-                // Output Format Selection
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Output Format:")
-                        .font(.caption)
-                        .fontWeight(.medium)
-
-                    Picker("", selection: $viewModel.selectedExtension) {
-                        Text("Same as original / Auto").tag("")
-                        ForEach(viewModel.availableExtensions, id: \.self) { ext in
-                            Text(ext.uppercased()).tag(ext)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                Spacer()
+                .padding(20)
             }
-            .padding(20)
 
             Divider()
 
@@ -762,7 +833,8 @@ public struct SimpleCommandStepSheet: View {
                 Button("Add Step") {
                     let config = PipelineBuilderHelper.makeSimpleCommandConfig(
                         command: viewModel.command,
-                        targetExtension: viewModel.selectedExtension.isEmpty ? nil : viewModel.selectedExtension
+                        targetExtension: viewModel.selectedExtension.isEmpty ? nil : viewModel.selectedExtension,
+                        outputMode: viewModel.outputMode
                     )
                     onSave(config)
                     dismiss()
@@ -773,7 +845,7 @@ public struct SimpleCommandStepSheet: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 480, height: 380)
+        .frame(width: 480, height: 440)
     }
 }
 
@@ -783,6 +855,7 @@ public struct SimpleCommandStepSheet: View {
 public final class CommandStepBuilderViewModel: ObservableObject {
     @Published public var command: String = ""
     @Published public var customArguments: String = ""
+    @Published public var outputMode: CommandOutputMode = .file
     @Published public var isDirectOutput: Bool = false
     @Published public var expectedOutputPath: String = ""
     @Published public var workingDirectory: String = ""
@@ -794,7 +867,7 @@ public final class CommandStepBuilderViewModel: ObservableObject {
     public var isValid: Bool {
         let trimmedCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedCmd.isEmpty else { return false }
-        if isDirectOutput {
+        if outputMode == .file && isDirectOutput {
             let trimmedExpected = expectedOutputPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedExpected.isEmpty else { return false }
         }
@@ -808,7 +881,7 @@ public struct CommandStepBuilderSheet: View {
     public let onSave: (CommandStepConfig) -> Void
     @ObservedObject public var viewModel: CommandStepBuilderViewModel
 
-    private let placeholders = ["{input}", "{output}", "{filename}", "{ext}", "{dir}", "{arguments}"]
+    private let placeholders = ["{input}", "{text}", "{output}", "{filename}", "{ext}", "{dir}", "{arguments}"]
 
     public init(
         viewModel: CommandStepBuilderViewModel? = nil,
@@ -836,6 +909,20 @@ public struct CommandStepBuilderSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    // Output Mode Picker
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Output Mode:")
+                            .font(.caption)
+                            .fontWeight(.medium)
+                        Picker("Output Mode", selection: $viewModel.outputMode) {
+                            ForEach(CommandOutputMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
                     // Placeholder Chips
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -850,7 +937,7 @@ public struct CommandStepBuilderSheet: View {
                             }
                         }
 
-                        HStack(spacing: 6) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 6)], alignment: .leading, spacing: 6) {
                             ForEach(placeholders, id: \.self) { chip in
                                 Button(action: {
                                     NSPasteboard.general.clearContents()
@@ -872,6 +959,10 @@ public struct CommandStepBuilderSheet: View {
                                 .buttonStyle(.plain)
                             }
                         }
+
+                        Text("Use {text} standalone (not inside quotes), or \"$LEMONIN_TEXT\" inside double-quoted/JSON contexts.")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                     }
 
                     // Command
@@ -894,38 +985,40 @@ public struct CommandStepBuilderSheet: View {
                             .font(.system(size: 12, design: .monospaced))
                     }
 
-                    // Direct Output Toggle
-                    VStack(alignment: .leading, spacing: 6) {
-                        Toggle("Is File Already Output During Execute?", isOn: $viewModel.isDirectOutput)
-                            .font(.subheadline)
+                    if viewModel.outputMode == .file {
+                        // Direct Output Toggle
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("Is File Already Output During Execute?", isOn: $viewModel.isDirectOutput)
+                                .font(.subheadline)
 
-                        Text(viewModel.isDirectOutput
-                            ? "Command produces output file directly on disk. Expected Output Path is required."
-                            : "Command writes to {output} in temp directory, Lemonin will manage and persist the file."
-                        )
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    }
-
-                    // Expected Output Path
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Expected Output Path:")
-                                .font(.caption)
-                                .fontWeight(.medium)
-                            if viewModel.isDirectOutput {
-                                Text("(Required)")
-                                    .font(.caption2)
-                                    .foregroundColor(.red)
-                            } else {
-                                Text("(Optional)")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
+                            Text(viewModel.isDirectOutput
+                                ? "Command produces output file directly on disk. Expected Output Path is required."
+                                : "Command writes to {output} in temp directory, Lemonin will manage and persist the file."
+                            )
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                         }
-                        TextField("e.g. {dir}/{filename}_fixed.mp4 or {filename}.webp", text: $viewModel.expectedOutputPath)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
+
+                        // Expected Output Path
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Expected Output Path:")
+                                    .font(.caption)
+                                    .fontWeight(.medium)
+                                if viewModel.isDirectOutput {
+                                    Text("(Required)")
+                                        .font(.caption2)
+                                        .foregroundColor(.red)
+                                } else {
+                                    Text("(Optional)")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            TextField("e.g. {dir}/{filename}_fixed.mp4 or {filename}.webp", text: $viewModel.expectedOutputPath)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                        }
                     }
 
                     // Working Directory
@@ -957,13 +1050,15 @@ public struct CommandStepBuilderSheet: View {
             HStack {
                 Spacer()
                 Button("Add Step") {
+                    let trimmedExpected = viewModel.expectedOutputPath.trimmingCharacters(in: .whitespacesAndNewlines)
                     let config = CommandStepConfig(
                         command: viewModel.command.trimmingCharacters(in: .whitespacesAndNewlines),
                         customArguments: viewModel.customArguments.trimmingCharacters(in: .whitespacesAndNewlines),
-                        isDirectOutput: viewModel.isDirectOutput,
-                        expectedOutputPath: viewModel.expectedOutputPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : viewModel.expectedOutputPath.trimmingCharacters(in: .whitespacesAndNewlines),
+                        isDirectOutput: viewModel.outputMode == .file ? viewModel.isDirectOutput : false,
+                        expectedOutputPath: (viewModel.outputMode == .file && !trimmedExpected.isEmpty) ? trimmedExpected : nil,
                         workingDirectory: viewModel.workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : viewModel.workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines),
-                        onErrorCommand: viewModel.onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : viewModel.onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onErrorCommand: viewModel.onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : viewModel.onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines),
+                        outputMode: viewModel.outputMode
                     )
                     onSave(config)
                     dismiss()
@@ -974,6 +1069,6 @@ public struct CommandStepBuilderSheet: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 480, height: 460)
+        .frame(width: 480, height: 500)
     }
 }

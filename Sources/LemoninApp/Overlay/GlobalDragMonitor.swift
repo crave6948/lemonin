@@ -17,7 +17,7 @@ public final class GlobalDragMonitor {
     private var localMonitor: Any?
     private var baselineChangeCount: Int
     private var lastChangeCount: Int
-    private var cachedURLs: [URL] = []
+    private var cachedPayload: DragPayload? = nil
     private var isShiftPressed: Bool = false
 
     public convenience init(
@@ -89,7 +89,7 @@ public final class GlobalDragMonitor {
             NSEvent.removeMonitor(lm)
             localMonitor = nil
         }
-        cachedURLs = []
+        cachedPayload = nil
         isShiftPressed = false
         stateMachine.cancel()
     }
@@ -125,10 +125,9 @@ public final class GlobalDragMonitor {
                 // Ensure left mouse button is actively held down (Finding #4)
                 guard (NSEvent.pressedMouseButtons & 1) != 0 else { return }
 
-                let urls = inspectDraggedURLs()
-                if !urls.isEmpty {
-                    let clampedCenter = presentOverlay(for: urls, at: mouseLoc)
-                    stateMachine.handleDragStarted(fileURLs: urls, isShiftPressed: true, mouseLocation: clampedCenter)
+                if let payload = inspectDraggedPayload(),
+                   let clampedCenter = presentOverlay(for: payload, at: mouseLoc) {
+                    stateMachine.handleDragStarted(payload: payload, isShiftPressed: true, mouseLocation: clampedCenter)
                 }
             } else {
                 stateMachine.handleShiftKeyUp()
@@ -142,8 +141,7 @@ public final class GlobalDragMonitor {
         let shiftActive = event.modifierFlags.contains(.shift)
         isShiftPressed = shiftActive
 
-        let urls = inspectDraggedURLs()
-        guard !urls.isEmpty else {
+        guard let payload = inspectDraggedPayload() else {
             if stateMachine.isOverlayActive {
                 stateMachine.cancel()
                 dismissOverlay()
@@ -153,8 +151,9 @@ public final class GlobalDragMonitor {
 
         if shiftActive {
             if !stateMachine.isOverlayActive {
-                let clampedCenter = presentOverlay(for: urls, at: mouseLoc)
-                stateMachine.handleDragStarted(fileURLs: urls, isShiftPressed: true, mouseLocation: clampedCenter)
+                if let clampedCenter = presentOverlay(for: payload, at: mouseLoc) {
+                    stateMachine.handleDragStarted(payload: payload, isShiftPressed: true, mouseLocation: clampedCenter)
+                }
             } else {
                 let availableItems = dragTargetView.items
                 stateMachine.handleMouseMoved(to: mouseLoc, geometry: dragTargetView.geometry, sliceCount: availableItems.count)
@@ -164,7 +163,7 @@ public final class GlobalDragMonitor {
                 stateMachine.handleShiftKeyUp()
                 dismissOverlay(endingSession: false)
             } else {
-                stateMachine.handleDragStarted(fileURLs: urls, isShiftPressed: false, mouseLocation: mouseLoc)
+                stateMachine.handleDragStarted(payload: payload, isShiftPressed: false, mouseLocation: mouseLoc)
             }
         }
     }
@@ -175,16 +174,16 @@ public final class GlobalDragMonitor {
     }
 
     /// Inspects the system drag pasteboard efficiently, checking frontmost app, baseline freshness, and changeCount before reading objects.
-    public func inspectDraggedURLs() -> [URL] {
+    public func inspectDraggedPayload() -> DragPayload? {
         let frontmostBundleID = workspaceManager.frontmostApplicationBundleIdentifier
         let allowedBundleIDs = preferences.allowedSourceBundleIdentifierSet
         guard DragSessionStateMachine.isAllowedSourceApplication(
             bundleIdentifier: frontmostBundleID,
             allowedBundleIdentifiers: allowedBundleIDs
         ) else {
-            cachedURLs = []
+            cachedPayload = nil
             lastChangeCount = baselineChangeCount
-            return []
+            return nil
         }
 
         let pboard = NSPasteboard(name: .drag)
@@ -194,46 +193,79 @@ public final class GlobalDragMonitor {
             currentChangeCount: currentChangeCount,
             baselineChangeCount: baselineChangeCount
         ) else {
-            cachedURLs = []
+            cachedPayload = nil
             lastChangeCount = baselineChangeCount
-            return []
+            return nil
         }
 
         if currentChangeCount == lastChangeCount {
-            return cachedURLs
+            return cachedPayload
         }
 
         lastChangeCount = currentChangeCount
-        let objects = pboard.readObjects(
+
+        let localFileURLs = (pboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL] ?? []
+        ) as? [URL]) ?? []
 
-        let validURLs = DragSessionStateMachine.evaluateDragCandidate(
-            urls: objects,
+        let hasRawImageData: Bool
+        let plainText: String?
+        if !localFileURLs.isEmpty {
+            hasRawImageData = false
+            plainText = nil
+        } else {
+            let types = Set(pboard.types ?? [])
+            hasRawImageData = types.contains(.png) || types.contains(.tiff)
+            plainText = hasRawImageData ? nil : pboard.string(forType: .string)
+        }
+
+        let evaluated = DragSessionStateMachine.evaluateDragPayloadCandidate(
+            localFileURLs: localFileURLs,
+            hasRawImageData: hasRawImageData,
+            plainText: plainText,
             frontmostBundleIdentifier: frontmostBundleID,
             currentChangeCount: currentChangeCount,
             baselineChangeCount: baselineChangeCount,
             allowedBundleIdentifiers: allowedBundleIDs
         )
 
-        cachedURLs = validURLs
-        return cachedURLs
+        cachedPayload = evaluated
+        return cachedPayload
+    }
+
+    /// Returns dragged convertible local file URLs if the active drag payload contains files.
+    public func inspectDraggedURLs() -> [URL] {
+        guard case .files(let urls) = inspectDraggedPayload() else { return [] }
+        return urls
     }
 
     @discardableResult
-    private func presentOverlay(for urls: [URL], at point: CGPoint) -> CGPoint {
-        guard let primaryURL = urls.first else { return point }
-        let category = SourceCategory.from(url: primaryURL)
-        let configuredSlices = preferences.enabledSlices(for: category)
-        let currentExt = primaryURL.pathExtension.lowercased()
+    private func presentOverlay(for payload: DragPayload, at point: CGPoint) -> CGPoint? {
+        let availableFormats: [TargetFormat]
+        let enabledPipelines: [ConversionPipeline]
 
-        let availableFormats = configuredSlices.filter { target in
-            !target.matches(fileExtension: currentExt) &&
-            conversionEngine.canConvert(from: primaryURL, to: target)
+        switch payload {
+        case .files(let urls):
+            guard let primaryURL = urls.first else { return nil }
+            let category = SourceCategory.from(url: primaryURL)
+            let configuredSlices = preferences.enabledSlices(for: category)
+            let currentExt = primaryURL.pathExtension.lowercased()
+
+            availableFormats = configuredSlices.filter { target in
+                !target.matches(fileExtension: currentExt) &&
+                conversionEngine.canConvert(from: primaryURL, to: target)
+            }
+            enabledPipelines = preferences.enabledPipelines(for: category)
+
+        case .text:
+            let configuredSlices = preferences.enabledSlices(for: .text)
+            let syntheticTextURL = URL(fileURLWithPath: "/tmp/text.txt")
+            availableFormats = configuredSlices.filter { target in
+                conversionEngine.canConvert(from: syntheticTextURL, to: target)
+            }
+            enabledPipelines = preferences.enabledPipelines(for: .text)
         }
-
-        let enabledPipelines = preferences.enabledPipelines(for: category)
 
         var items: [LemonSliceItem] = availableFormats.map { .format($0) }
         if !enabledPipelines.isEmpty {
@@ -241,47 +273,69 @@ public final class GlobalDragMonitor {
             items.append(.pipelinesHub(count: enabledPipelines.count))
         }
 
-        guard !items.isEmpty else { return point }
+        guard !items.isEmpty else { return nil }
 
         dragTargetView.hostView.viewModel.radialStyle = preferences.radialMenuStyle
         dragTargetView.hostView.viewModel.subOptionsProvider = DefaultSliceSubOptionsProvider(pipelines: enabledPipelines)
 
         dragTargetView.configure(
             items: items,
-            sourceURL: primaryURL,
-            sourceURLs: urls,
-            onDropItem: { [weak self] droppedURLs, item in
+            payload: payload,
+            onDropItem: { [weak self] droppedPayload, item in
                 guard let self = self else { return }
                 self.dismissOverlay()
                 switch item {
                 case .format(let target):
                     self.stateMachine.handleDrop(target: target)
-                    self.performConversion(urls: droppedURLs, target: target)
+                    switch droppedPayload {
+                    case .files(let droppedURLs):
+                        self.performConversion(urls: droppedURLs, target: target)
+                    case .text(let rawText):
+                        self.performTextConversion(text: rawText, target: target)
+                    }
                 case .pipeline(let pipeline):
                     self.stateMachine.handleDrop(target: .png)
-                    self.performPipeline(urls: droppedURLs, pipeline: pipeline)
+                    switch droppedPayload {
+                    case .files(let droppedURLs):
+                        self.performPipeline(urls: droppedURLs, pipeline: pipeline)
+                    case .text(let rawText):
+                        self.performTextPipeline(text: rawText, pipeline: pipeline)
+                    }
                 case .pipelinesHub:
                     // Pipelines Hub is an entryway to Layer 2; fast drop on the hub cancels safely
                     self.stateMachine.cancel()
                 }
             },
-            onDropSubOption: { [weak self] droppedURLs, subOption in
+            onDropSubOption: { [weak self] droppedPayload, subOption in
                 guard let self = self else { return }
                 self.dismissOverlay()
                 switch subOption.action {
                 case .separateConvert(let target):
                     self.stateMachine.handleDrop(target: target)
-                    self.performConversion(urls: droppedURLs, target: target)
+                    switch droppedPayload {
+                    case .files(let droppedURLs):
+                        self.performConversion(urls: droppedURLs, target: target)
+                    case .text(let rawText):
+                        self.performTextConversion(text: rawText, target: target)
+                    }
                 case .mergePDF:
+                    guard case .files(let droppedURLs) = droppedPayload else {
+                        self.stateMachine.cancel()
+                        return
+                    }
                     self.stateMachine.handleDrop(target: .pdf)
                     self.performMergePDF(urls: droppedURLs)
                 case .customPipeline(let id):
                     if let pipeline = self.preferences.pipelines.first(where: { $0.id == id }) {
                         self.stateMachine.handleDrop(target: .png)
-                        self.performPipeline(urls: droppedURLs, pipeline: pipeline)
+                        switch droppedPayload {
+                        case .files(let droppedURLs):
+                            self.performPipeline(urls: droppedURLs, pipeline: pipeline)
+                        case .text(let rawText):
+                            self.performTextPipeline(text: rawText, pipeline: pipeline)
+                        }
                     }
                 case .previousPage, .nextPage:
-                    // Handled within radial view model
                     break
                 case .custom(let identifier):
                     if identifier == "nav_back" {
@@ -299,6 +353,61 @@ public final class GlobalDragMonitor {
         return overlayPanel.present(at: point)
     }
 
+    private func performTextConversion(text: String, target: TargetFormat) {
+        let destinationFolder = preferences.configuredOutputFolderURL
+        Task {
+            defer {
+                self.stateMachine.finishConverting()
+            }
+
+            do {
+                let staged = try TextStaging.stage(text, prefix: "Text")
+                defer { staged.cleanup() }
+
+                let outputURL = try await conversionEngine.convert(
+                    from: staged.fileURL,
+                    to: target,
+                    destinationFolder: destinationFolder
+                )
+                print("🍋 Converted dragged text -> \(outputURL.lastPathComponent)")
+                MenuBarController.shared?.recordLastConversion(sourceURL: staged.fileURL, outputURL: outputURL)
+                SoundFeedback.shared.playSuccessSound()
+            } catch {
+                print("❌ Text conversion error: \(error)")
+                showConversionErrorAlert(errors: [(url: URL(fileURLWithPath: "/Text"), error: error)])
+            }
+        }
+    }
+
+    private func performTextPipeline(text: String, pipeline: ConversionPipeline) {
+        let destinationFolder = preferences.configuredOutputFolderURL
+        Task {
+            defer {
+                self.stateMachine.finishConverting()
+            }
+
+            do {
+                let staged = try TextStaging.stage(text, prefix: "Text")
+                defer { staged.cleanup() }
+
+                let result = try await conversionEngine.execute(
+                    pipeline: pipeline,
+                    sourceURL: staged.fileURL,
+                    destinationFolder: destinationFolder,
+                    isSourcePersistent: false
+                )
+                print("🍋 Pipeline '\(pipeline.name)' executed for dragged text")
+                if let firstSaved = result.savedOutputURLs.first {
+                    MenuBarController.shared?.recordLastConversion(sourceURL: staged.fileURL, outputURL: firstSaved)
+                }
+                SoundFeedback.shared.playSuccessSound()
+            } catch {
+                print("❌ Text pipeline execution failed: \(error.localizedDescription)")
+                showConversionErrorAlert(errors: [(url: URL(fileURLWithPath: "/Text"), error: error)])
+            }
+        }
+    }
+
     private func performPipeline(urls: [URL], pipeline: ConversionPipeline) {
         let destinationFolder = preferences.customOutputFolderURL
         Task {
@@ -306,7 +415,7 @@ public final class GlobalDragMonitor {
                 self.stateMachine.finishConverting()
             }
 
-            var successfulURLs: [URL] = []
+            var successCount = 0
             var pipelineErrors: [(url: URL, error: Error)] = []
 
             for url in urls {
@@ -320,14 +429,14 @@ public final class GlobalDragMonitor {
                     if let firstSaved = result.savedOutputURLs.first {
                         MenuBarController.shared?.recordLastConversion(sourceURL: url, outputURL: firstSaved)
                     }
-                    successfulURLs.append(result.finalURL)
+                    successCount += 1
                 } catch {
                     print("❌ Pipeline execution failed for \(url.lastPathComponent): \(error.localizedDescription)")
                     pipelineErrors.append((url: url, error: error))
                 }
             }
 
-            if !successfulURLs.isEmpty {
+            if successCount > 0 {
                 SoundFeedback.shared.playSuccessSound()
             }
 
@@ -341,7 +450,7 @@ public final class GlobalDragMonitor {
         let currentCount = NSPasteboard(name: .drag).changeCount
         baselineChangeCount = currentCount
         lastChangeCount = currentCount
-        cachedURLs = []
+        cachedPayload = nil
         if resetShift {
             isShiftPressed = false
         }

@@ -1,23 +1,39 @@
+import AppKit
 import Foundation
 import CoreGraphics
+
+/// Represents a convertible payload carried by a global drag session.
+public enum DragPayload: Sendable, Equatable {
+    case files([URL])
+    case text(String)
+}
 
 /// Manages the state machine for global drag-and-drop sessions, trigger key (Shift) interception,
 /// and radial menu interaction.
 public struct DragSessionStateMachine: Sendable {
-    
+
     /// Possible states of a drag session.
     public enum State: Equatable, Sendable {
         /// No drag session is active.
         case idle
-        
+
         /// Files are being dragged across macOS, but the trigger modifier key (Shift) is not active.
         case draggingWithoutTrigger(fileURLs: [URL])
-        
+
         /// Shift is held while dragging files; the radial overlay is active centered at `centerPoint`.
         case activeOverlay(fileURLs: [URL], centerPoint: CGPoint, hoveredSlice: Int?)
-        
-        /// The user released the drag over a slice; conversion is in progress.
+
+        /// The user released the file drag over a slice; conversion is in progress.
         case converting(fileURLs: [URL], target: TargetFormat)
+
+        /// Highlighted text is being dragged across macOS without Shift active.
+        case draggingTextWithoutTrigger(text: String)
+
+        /// Shift is held while dragging text; the radial overlay is active centered at `centerPoint`.
+        case activeTextOverlay(text: String, centerPoint: CGPoint, hoveredSlice: Int?)
+
+        /// The user released the text drag over a slice; conversion is in progress.
+        case convertingText(text: String, target: TargetFormat)
     }
 
     public static let finderBundleIdentifier = "com.apple.finder"
@@ -50,6 +66,99 @@ public struct DragSessionStateMachine: Sendable {
     /// Keeps only local file URLs whose extension maps to a supported SourceCategory.
     public static func filterConvertibleFileURLs(_ urls: [URL]) -> [URL] {
         urls.filter { $0.isFileURL && SourceCategory.from(url: $0) != .unknown }
+    }
+
+    /// Pure pasteboard classifier with strict precedence:
+    /// 1. Local file URLs: keep convertible ones or return nil (never fall through to `.string`).
+    /// 2. Raw image data: return nil (never misclassify browser images carrying alt/URL strings as text).
+    /// 3. Plain text: return `.text(rawString)` when non-empty after trimming whitespace/newlines.
+    public static func classifyDragPasteboard(
+        localFileURLs: [URL],
+        hasRawImageData: Bool,
+        plainText: String?
+    ) -> DragPayload? {
+        if !localFileURLs.isEmpty {
+            let validURLs = filterConvertibleFileURLs(localFileURLs)
+            return validURLs.isEmpty ? nil : .files(validURLs)
+        }
+
+        if hasRawImageData {
+            return nil
+        }
+
+        if let text = plainText,
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .text(text)
+        }
+
+        return nil
+    }
+
+    /// Evaluates whether a drag candidate should activate the overlay and returns the classified payload.
+    public static func evaluateDragPayloadCandidate(
+        localFileURLs: [URL],
+        hasRawImageData: Bool,
+        plainText: String?,
+        frontmostBundleIdentifier: String?,
+        currentChangeCount: Int,
+        baselineChangeCount: Int,
+        allowedBundleIdentifiers: Set<String> = [finderBundleIdentifier]
+    ) -> DragPayload? {
+        guard isAllowedSourceApplication(
+            bundleIdentifier: frontmostBundleIdentifier,
+            allowedBundleIdentifiers: allowedBundleIdentifiers
+        ),
+              isFreshDragPasteboard(currentChangeCount: currentChangeCount, baselineChangeCount: baselineChangeCount) else {
+            return nil
+        }
+        return classifyDragPasteboard(
+            localFileURLs: localFileURLs,
+            hasRawImageData: hasRawImageData,
+            plainText: plainText
+        )
+    }
+
+    /// Reads and classifies an AppKit drag pasteboard using strict precedence.
+    /// `hasRejectedContent` is `true` when the pasteboard explicitly contains non-convertible local files,
+    /// raw image data, or non-file URLs without convertible text so fallback to cached payloads is suppressed.
+    public static func readDragPayload(from pasteboard: NSPasteboard) -> (payload: DragPayload?, hasRejectedContent: Bool) {
+        let localFileURLs = (pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL]) ?? []
+
+        if !localFileURLs.isEmpty {
+            if let classified = classifyDragPasteboard(
+                localFileURLs: localFileURLs,
+                hasRawImageData: false,
+                plainText: nil
+            ) {
+                return (classified, false)
+            }
+            return (nil, true)
+        }
+
+        let types = Set(pasteboard.types ?? [])
+        let hasRawImageData = types.contains(.png) || types.contains(.tiff)
+        if hasRawImageData {
+            return (nil, true)
+        }
+
+        let plainText = pasteboard.string(forType: .string)
+        if let classified = classifyDragPasteboard(
+            localFileURLs: [],
+            hasRawImageData: false,
+            plainText: plainText
+        ) {
+            return (classified, false)
+        }
+
+        if let anyURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
+           !anyURLs.isEmpty {
+            return (nil, true)
+        }
+
+        return (nil, false)
     }
 
     /// Evaluates whether a drag candidate should activate the overlay and returns valid local file URLs.
@@ -91,6 +200,24 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
+    /// Handles detection of either a file or highlighted-text drag operation.
+    public mutating func handleDragStarted(payload: DragPayload, isShiftPressed: Bool, mouseLocation: CGPoint) {
+        switch payload {
+        case .files(let urls):
+            handleDragStarted(fileURLs: urls, isShiftPressed: isShiftPressed, mouseLocation: mouseLocation)
+        case .text(let rawText):
+            guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                state = .idle
+                return
+            }
+            if isShiftPressed {
+                state = .activeTextOverlay(text: rawText, centerPoint: mouseLocation, hoveredSlice: nil)
+            } else {
+                state = .draggingTextWithoutTrigger(text: rawText)
+            }
+        }
+    }
+
     /// Handles Shift key press event, optionally providing file URLs if transitioning from idle.
     public mutating func handleShiftKeyDown(mouseLocation: CGPoint, fileURLs: [URL]? = nil) {
         switch state {
@@ -101,6 +228,17 @@ public struct DragSessionStateMachine: Sendable {
                 return
             }
             state = .activeOverlay(fileURLs: validURLs, centerPoint: mouseLocation, hoveredSlice: nil)
+        case .draggingTextWithoutTrigger(let currentText):
+            if let urls = fileURLs {
+                let validURLs = Self.filterConvertibleFileURLs(urls)
+                guard !validURLs.isEmpty else {
+                    state = .idle
+                    return
+                }
+                state = .activeOverlay(fileURLs: validURLs, centerPoint: mouseLocation, hoveredSlice: nil)
+            } else {
+                state = .activeTextOverlay(text: currentText, centerPoint: mouseLocation, hoveredSlice: nil)
+            }
         case .idle:
             if let urls = fileURLs {
                 let validURLs = Self.filterConvertibleFileURLs(urls)
@@ -108,8 +246,31 @@ public struct DragSessionStateMachine: Sendable {
                     state = .activeOverlay(fileURLs: validURLs, centerPoint: mouseLocation, hoveredSlice: nil)
                 }
             }
-        case .activeOverlay, .converting:
+        case .activeOverlay, .activeTextOverlay, .converting, .convertingText:
             break
+        }
+    }
+
+    /// Handles Shift key press event with an explicit drag payload.
+    public mutating func handleShiftKeyDown(mouseLocation: CGPoint, payload: DragPayload?) {
+        guard let payload else {
+            handleShiftKeyDown(mouseLocation: mouseLocation, fileURLs: nil)
+            return
+        }
+        switch payload {
+        case .files(let urls):
+            handleShiftKeyDown(mouseLocation: mouseLocation, fileURLs: urls)
+        case .text(let rawText):
+            guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                state = .idle
+                return
+            }
+            switch state {
+            case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger:
+                state = .activeTextOverlay(text: rawText, centerPoint: mouseLocation, hoveredSlice: nil)
+            case .activeOverlay, .activeTextOverlay, .converting, .convertingText:
+                break
+            }
         }
     }
 
@@ -118,7 +279,9 @@ public struct DragSessionStateMachine: Sendable {
         switch state {
         case .activeOverlay(let fileURLs, _, _):
             state = .converting(fileURLs: fileURLs, target: target)
-        case .idle, .draggingWithoutTrigger, .converting:
+        case .activeTextOverlay(let text, _, _):
+            state = .convertingText(text: text, target: target)
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
             break
         }
     }
@@ -128,7 +291,9 @@ public struct DragSessionStateMachine: Sendable {
         switch state {
         case .activeOverlay(let fileURLs, _, _):
             state = .draggingWithoutTrigger(fileURLs: fileURLs)
-        case .idle, .draggingWithoutTrigger, .converting:
+        case .activeTextOverlay(let text, _, _):
+            state = .draggingTextWithoutTrigger(text: text)
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
             break
         }
     }
@@ -139,7 +304,10 @@ public struct DragSessionStateMachine: Sendable {
         case .activeOverlay(let fileURLs, let centerPoint, _):
             let slice = geometry.hoveredSliceIndex(at: location, center: centerPoint, sliceCount: sliceCount)
             state = .activeOverlay(fileURLs: fileURLs, centerPoint: centerPoint, hoveredSlice: slice)
-        case .idle, .draggingWithoutTrigger, .converting:
+        case .activeTextOverlay(let text, let centerPoint, _):
+            let slice = geometry.hoveredSliceIndex(at: location, center: centerPoint, sliceCount: sliceCount)
+            state = .activeTextOverlay(text: text, centerPoint: centerPoint, hoveredSlice: slice)
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
             break
         }
     }
@@ -161,9 +329,19 @@ public struct DragSessionStateMachine: Sendable {
             } else {
                 state = .idle
             }
-        case .draggingWithoutTrigger:
+        case .activeTextOverlay(let text, let centerPoint, let hoveredSlice):
+            var finalIndex = hoveredSlice
+            if let loc = location, !availableSlices.isEmpty {
+                finalIndex = geometry.hoveredSliceIndex(at: loc, center: centerPoint, sliceCount: availableSlices.count) ?? hoveredSlice
+            }
+            if let index = finalIndex, index >= 0, index < availableSlices.count {
+                state = .convertingText(text: text, target: availableSlices[index])
+            } else {
+                state = .idle
+            }
+        case .draggingWithoutTrigger, .draggingTextWithoutTrigger:
             state = .idle
-        case .idle, .converting:
+        case .idle, .converting, .convertingText:
             break
         }
     }
@@ -182,37 +360,53 @@ public struct DragSessionStateMachine: Sendable {
 
     /// Whether the radial overlay should currently be visible.
     public var isOverlayActive: Bool {
-        if case .activeOverlay = state { return true }
-        return false
+        switch state {
+        case .activeOverlay, .activeTextOverlay:
+            return true
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+            return false
+        }
     }
 
     /// The list of URLs currently associated with the drag session.
     public var currentFileURLs: [URL] {
         switch state {
-        case .idle:
+        case .draggingWithoutTrigger(let urls), .activeOverlay(let urls, _, _), .converting(let urls, _):
+            return urls
+        case .idle, .draggingTextWithoutTrigger, .activeTextOverlay, .convertingText:
             return []
-        case .draggingWithoutTrigger(let urls):
-            return urls
-        case .activeOverlay(let urls, _, _):
-            return urls
-        case .converting(let urls, _):
-            return urls
+        }
+    }
+
+    /// The active payload (files or text) associated with the drag session, if any.
+    public var currentPayload: DragPayload? {
+        switch state {
+        case .idle:
+            return nil
+        case .draggingWithoutTrigger(let urls), .activeOverlay(let urls, _, _), .converting(let urls, _):
+            return .files(urls)
+        case .draggingTextWithoutTrigger(let text), .activeTextOverlay(let text, _, _), .convertingText(let text, _):
+            return .text(text)
         }
     }
 
     /// The currently hovered slice index, if overlay is active.
     public var hoveredSliceIndex: Int? {
-        if case .activeOverlay(_, _, let slice) = state {
+        switch state {
+        case .activeOverlay(_, _, let slice), .activeTextOverlay(_, _, let slice):
             return slice
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+            return nil
         }
-        return nil
     }
 
     /// The center point of the overlay, if active.
     public var centerPoint: CGPoint? {
-        if case .activeOverlay(_, let center, _) = state {
+        switch state {
+        case .activeOverlay(_, let center, _), .activeTextOverlay(_, let center, _):
             return center
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+            return nil
         }
-        return nil
     }
 }

@@ -82,6 +82,10 @@ final class LemoninTestRunner {
             try RecentHistoryTests.runAll()
         }
 
+        await runAsyncSuite("TextConversion") {
+            try await TextConversionTests.runAll()
+        }
+
         // RealFileSampleTests is temporarily disabled to prevent cluttering samples/output/
         // To run, pass ENABLE_REAL_SAMPLES=1: ENABLE_REAL_SAMPLES=1 swift run LemoninTestRunner
         if ProcessInfo.processInfo.environment["ENABLE_REAL_SAMPLES"] == "1" {

@@ -12,6 +12,8 @@ public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable 
     case m4a = "m4a"
     case mp4 = "mp4"
     case gif = "gif"
+    case txt = "txt"
+    case md = "md"
     
     public var id: String { rawValue }
     
@@ -19,7 +21,7 @@ public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable 
         rawValue
     }
     
-    /// Checks whether this target format matches the given file extension, handling common aliases (e.g. jpg/jpeg, tif/tiff).
+    /// Checks whether this target format matches the given file extension, handling common aliases (e.g. jpg/jpeg, tif/tiff, md/markdown).
     public func matches(fileExtension ext: String) -> Bool {
         let lower = ext.lowercased()
         switch self {
@@ -27,6 +29,8 @@ public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable 
             return lower == "jpg" || lower == "jpeg"
         case .tiff:
             return lower == "tiff" || lower == "tif"
+        case .md:
+            return lower == "md" || lower == "markdown"
         default:
             return lower == rawValue
         }
@@ -43,6 +47,8 @@ public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable 
         case .m4a: return "M4A"
         case .mp4: return "MP4"
         case .gif: return "GIF"
+        case .txt: return "TXT"
+        case .md: return "Markdown"
         }
     }
     
@@ -52,6 +58,8 @@ public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable 
         case .webp, .jpeg, .png, .heic, .tiff: return "photo"
         case .m4a: return "waveform"
         case .mp4, .gif: return "video"
+        case .txt: return "doc.plaintext"
+        case .md: return "doc.text"
         }
     }
     
@@ -66,6 +74,8 @@ public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable 
         case .m4a: return .mpeg4Audio
         case .mp4: return .mpeg4Movie
         case .gif: return .gif
+        case .txt: return .plainText
+        case .md: return UTType(filenameExtension: "md") ?? .plainText
         }
     }
 }
@@ -75,6 +85,7 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
     case image = "image"
     case pdf = "pdf"
     case video = "video"
+    case text = "text"
     case unknown = "unknown"
     
     public var id: String { rawValue }
@@ -84,6 +95,7 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
         case .image: return "Image"
         case .pdf: return "PDF"
         case .video: return "Video"
+        case .text: return "Text"
         case .unknown: return "Unknown"
         }
     }
@@ -98,6 +110,8 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
             return .pdf
         case "mp4", "mov", "m4v", "mkv", "avi":
             return .video
+        case "txt", "md", "markdown":
+            return .text
         default:
             return .unknown
         }
@@ -112,6 +126,8 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
             return [.png, .jpeg]
         case .video:
             return [.m4a, .gif, .mp4]
+        case .text:
+            return [.txt, .md, .pdf]
         case .unknown:
             return [.pdf, .png, .jpeg]
         }
@@ -126,6 +142,8 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
             return [.png, .jpeg, .tiff, .webp, .heic]
         case .video:
             return [.m4a, .gif, .mp4]
+        case .text:
+            return [.txt, .md, .pdf]
         case .unknown:
             return [.pdf, .png, .jpeg]
         }

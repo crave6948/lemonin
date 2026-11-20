@@ -307,25 +307,27 @@ public enum DragSessionStateMachineTests {
         let remotePNG = URL(string: "https://example.com/photo.png")!
         let remoteMP4 = URL(string: "http://example.com/clip.mp4")!
         let dataURL = URL(string: "data:image/png;base64,AAAA")!
-        let unknownTXT = URL(fileURLWithPath: "/tmp/notes.txt")
+        let unknownZIP = URL(fileURLWithPath: "/tmp/archive.zip")
 
         let validPNG = URL(fileURLWithPath: "/tmp/photo.png")
         let validUpperPNG = URL(fileURLWithPath: "/tmp/PHOTO.PNG")
         let validPDF = URL(fileURLWithPath: "/tmp/doc.pdf")
         let validMP4 = URL(fileURLWithPath: "/tmp/clip.mp4")
+        let validTXT = URL(fileURLWithPath: "/tmp/notes.txt")
+        let validMD = URL(fileURLWithPath: "/tmp/README.md")
 
-        assert(DragSessionStateMachine.filterConvertibleFileURLs([remotePNG, remoteMP4, dataURL, unknownTXT]).isEmpty, "Remote, data, and unsupported local URLs must be rejected")
-        assert(DragSessionStateMachine.filterConvertibleFileURLs([validPNG, validUpperPNG, validPDF, validMP4]) == [validPNG, validUpperPNG, validPDF, validMP4], "Valid local convertible URLs must be accepted")
+        assert(DragSessionStateMachine.filterConvertibleFileURLs([remotePNG, remoteMP4, dataURL, unknownZIP]).isEmpty, "Remote, data, and unsupported local URLs must be rejected")
+        assert(DragSessionStateMachine.filterConvertibleFileURLs([validPNG, validUpperPNG, validPDF, validMP4, validTXT, validMD]) == [validPNG, validUpperPNG, validPDF, validMP4, validTXT, validMD], "Valid local convertible URLs including .txt and .md must be accepted")
 
-        let mixed = [remotePNG, unknownTXT, validPNG, dataURL, validPDF]
-        assert(DragSessionStateMachine.filterConvertibleFileURLs(mixed) == [validPNG, validPDF], "Mixed array must keep only valid local convertible file URLs")
+        let mixed = [remotePNG, unknownZIP, validPNG, dataURL, validPDF, validTXT]
+        assert(DragSessionStateMachine.filterConvertibleFileURLs(mixed) == [validPNG, validPDF, validTXT], "Mixed array must keep only valid local convertible file URLs")
 
         // Verify DragTargetView.configure also filters non-file and unsupported URLs
         let targetView = DragTargetView()
         var dropTriggered = false
         targetView.configure(
             items: [.format(.pdf)],
-            sourceURLs: [remotePNG, unknownTXT, validPNG],
+            sourceURLs: [remotePNG, unknownZIP, validPNG],
             onDropItem: { _, _ in dropTriggered = true }
         )
         assert(targetView.hostView.rootView.sourceURL == validPNG, "DragTargetView.configure must pass filtered primaryURL")

@@ -137,7 +137,7 @@ public struct PipelineBuilderHelper: Sendable {
 
         // Case 1: Empty steps
         if currentSteps.isEmpty {
-            let categories = sourceCategories.isEmpty ? [SourceCategory.image, .pdf, .video] : sourceCategories
+            let categories = sourceCategories.isEmpty ? [SourceCategory.image, .pdf, .video, .text] : sourceCategories
             var seen = Set<TargetFormat>()
             var formats: [TargetFormat] = []
             for cat in categories {
@@ -179,13 +179,30 @@ public struct PipelineBuilderHelper: Sendable {
                 isTerminalActionOnly: false
             )
 
-        case .runCommand:
-            return CompatibleNextOptions(
-                allowedFormats: TargetFormat.allCases,
-                allowedActions: remainingActions,
-                canAddCommand: true,
-                isTerminalActionOnly: false
-            )
+        case .runCommand(let config):
+            switch config.outputMode {
+            case .file:
+                return CompatibleNextOptions(
+                    allowedFormats: TargetFormat.allCases,
+                    allowedActions: remainingActions,
+                    canAddCommand: true,
+                    isTerminalActionOnly: false
+                )
+            case .stdoutText:
+                return CompatibleNextOptions(
+                    allowedFormats: [.txt, .md, .pdf],
+                    allowedActions: remainingActions.filter { $0 == .copyToClipboard },
+                    canAddCommand: true,
+                    isTerminalActionOnly: false
+                )
+            case .none:
+                return CompatibleNextOptions(
+                    allowedFormats: [],
+                    allowedActions: [],
+                    canAddCommand: false,
+                    isTerminalActionOnly: true
+                )
+            }
         }
     }
 
@@ -202,7 +219,7 @@ public struct PipelineBuilderHelper: Sendable {
 
         var parts: [String] = []
 
-        for step in steps {
+        for (index, step) in steps.enumerated() {
             switch step.kind {
             case .convert(let target, let saveOutput):
                 if saveOutput {
@@ -219,8 +236,19 @@ public struct PipelineBuilderHelper: Sendable {
                 case .openWithDefaultApp:
                     parts.append("opens with default app")
                 }
-            case .runCommand:
-                parts.append("Runs custom command")
+            case .runCommand(let config):
+                switch config.outputMode {
+                case .file:
+                    parts.append("Runs custom command")
+                case .stdoutText:
+                    if index == steps.count - 1 {
+                        parts.append("Runs command and copies stdout text to clipboard")
+                    } else {
+                        parts.append("Runs command (stdout text)")
+                    }
+                case .none:
+                    parts.append("Runs command with no output")
+                }
             }
         }
 
@@ -268,11 +296,15 @@ public struct PipelineBuilderHelper: Sendable {
                 warningMessage: "Command cannot be empty."
             )
         }
-        if !trimmed.contains("{input}") {
+        let hasInputPlaceholder = trimmed.contains("{input}")
+            || trimmed.contains("{text}")
+            || trimmed.contains("$LEMONIN_TEXT")
+            || trimmed.contains("${LEMONIN_TEXT}")
+        if !hasInputPlaceholder {
             return CommandValidationResult(
                 isValid: false,
                 isMissingInput: true,
-                warningMessage: "Missing {input}: add {input} so Lemonin knows where to place the dragged file."
+                warningMessage: "Missing {input}: add {input}, {text}, or $LEMONIN_TEXT so Lemonin knows where to pass the dragged file or text."
             )
         }
         return CommandValidationResult(
@@ -285,12 +317,17 @@ public struct PipelineBuilderHelper: Sendable {
     /// Creates a CommandStepConfig from simple mode inputs.
     public static func makeSimpleCommandConfig(
         command: String,
-        targetExtension: String?
+        targetExtension: String?,
+        outputMode: CommandOutputMode = .file
     ) -> CommandStepConfig {
-        let ext = targetExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
         let expectedPath: String?
-        if let ext = ext, !ext.isEmpty {
-            expectedPath = "{filename}_output.\(ext)"
+        if outputMode == .file {
+            let ext = targetExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
+            if let ext = ext, !ext.isEmpty {
+                expectedPath = "{filename}_output.\(ext)"
+            } else {
+                expectedPath = nil
+            }
         } else {
             expectedPath = nil
         }
@@ -301,7 +338,8 @@ public struct PipelineBuilderHelper: Sendable {
             isDirectOutput: false,
             expectedOutputPath: expectedPath,
             workingDirectory: nil,
-            onErrorCommand: nil
+            onErrorCommand: nil,
+            outputMode: outputMode
         )
     }
 }
@@ -318,6 +356,8 @@ extension TargetFormat {
             return .video
         case .webp, .jpeg, .png, .heic, .tiff:
             return .image
+        case .txt, .md:
+            return .text
         }
     }
 }

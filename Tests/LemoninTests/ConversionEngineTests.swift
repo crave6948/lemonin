@@ -191,13 +191,24 @@ struct ConversionEngineTests {
         }
         
         // 2. Unsupported conversion -> .unsupportedConversion
+        let zipFile = tempDir.appendingPathComponent("archive.zip")
+        try "fake zip data".write(to: zipFile, atomically: true, encoding: .utf8)
+        do {
+            _ = try await engine.convert(from: zipFile, to: .pdf, destinationFolder: tempDir)
+            assertionFailure("Expected error for unsupported zip file")
+        } catch let error as ConversionError {
+            assert(error == .unsupportedConversion(from: .unknown, to: .pdf), "Expected unsupportedConversion error for .unknown, got \(error)")
+        }
+
         let textFile = tempDir.appendingPathComponent("readme.txt")
         try "lemonin text".write(to: textFile, atomically: true, encoding: .utf8)
+        let pdfFromText = try await engine.convert(from: textFile, to: .pdf, destinationFolder: tempDir)
+        assert(FileManager.default.fileExists(atPath: pdfFromText.path), "Converting .txt to .pdf must succeed")
         do {
-            _ = try await engine.convert(from: textFile, to: .pdf, destinationFolder: tempDir)
-            assertionFailure("Expected error for unsupported text file")
+            _ = try await engine.convert(from: textFile, to: .mp4, destinationFolder: tempDir)
+            assertionFailure("Expected error for unsupported text -> mp4 conversion")
         } catch let error as ConversionError {
-            assert(error == .unsupportedConversion(from: .unknown, to: .pdf), "Expected unsupportedConversion error, got \(error)")
+            assert(error == .unsupportedConversion(from: .text, to: .mp4), "Expected unsupportedConversion(from: .text, to: .mp4), got \(error)")
         }
         
         // 3. Corrupted image -> .corruptedInputFile

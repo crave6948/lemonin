@@ -3,6 +3,10 @@ import Foundation
 
 /// Engine coordinating multi-step conversions and chained actions.
 public struct PipelineEngine: Sendable {
+    public static let maxCommandTextBytes = 128 * 1024
+    public static let defaultMaxStdoutBytes = 10 * 1024 * 1024
+    public static let defaultMaxStderrBytes = 2 * 1024 * 1024
+
     public let conversionEngine: ConversionEngine
     public let customClipboardManager: (any ClipboardManaging)?
     public let customWorkspaceManager: (any WorkspaceManaging)?
@@ -27,17 +31,31 @@ public struct PipelineEngine: Sendable {
         self.customWorkspaceManager = workspaceManager
     }
 
+    /// Strips at most one trailing `\r\n` or `\n` using Unicode scalars so `\r\n\r\n` loses only one line ending.
+    public static func stripSingleTrailingNewline(_ text: String) -> String {
+        var scalars = text.unicodeScalars
+        if scalars.last == "\n" {
+            scalars.removeLast()
+            if scalars.last == "\r" {
+                scalars.removeLast()
+            }
+        }
+        return String(scalars)
+    }
+
     /// Executes the given pipeline sequentially on the source file.
     ///
     /// - Parameters:
     ///   - pipeline: The sequence of conversion and action steps to execute.
     ///   - sourceURL: The initial source file on disk.
     ///   - destinationFolder: Optional directory where persistent outputs should be saved (defaults to sourceURL's folder).
+    ///   - isSourcePersistent: Whether `sourceURL` is a persistent file on disk (`false` for ephemeral staged text).
     /// - Returns: A `PipelineExecutionResult` summarizing the execution.
     public func execute(
         pipeline: ConversionPipeline,
         sourceURL: URL,
-        destinationFolder: URL? = nil
+        destinationFolder: URL? = nil,
+        isSourcePersistent: Bool = true
     ) async throws -> PipelineExecutionResult {
         guard !pipeline.steps.isEmpty else {
             throw PipelineError.emptyPipeline
@@ -68,12 +86,19 @@ public struct PipelineEngine: Sendable {
         // Isolated temporary directory for this specific pipeline run
         let sessionID = UUID().uuidString
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_pipeline_\(sessionID)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: tempDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tempDir.path)
 
         var temporaryFiles: [URL] = []
         var savedOutputs: [URL] = []
         var currentURL = sourceURL
-        var isCurrentPersistent = true // Source is persistent initially
+        var isCurrentPersistent = isSourcePersistent
+        var hasActiveArtifact = true
+        var producedText: String? = nil
 
         // Guaranteed cleanup of temp directory and all intermediate files
         defer {
@@ -81,14 +106,20 @@ public struct PipelineEngine: Sendable {
         }
 
         for (index, step) in pipeline.steps.enumerated() {
-            // Check cancellation before each step
             if Task.isCancelled {
                 throw PipelineError.executionCancelled
             }
 
             switch step.kind {
             case .convert(let targetFormat, let saveOutput):
-                // Explicit target folder: persistentFolder when saving, tempDir when ephemeral
+                guard hasActiveArtifact else {
+                    throw PipelineError.stepFailed(
+                        stepIndex: index,
+                        stepDescription: step.displayName,
+                        underlyingReason: "Previous step produced no output artifact to convert."
+                    )
+                }
+
                 let targetDestFolder: URL = saveOutput ? persistentFolder : tempDir
 
                 do {
@@ -106,6 +137,8 @@ public struct PipelineEngine: Sendable {
                         isCurrentPersistent = false
                     }
                     currentURL = outputURL
+                    hasActiveArtifact = true
+                    producedText = nil
                 } catch is CancellationError {
                     throw PipelineError.executionCancelled
                 } catch {
@@ -117,6 +150,13 @@ public struct PipelineEngine: Sendable {
                 }
 
             case .action(let action):
+                guard hasActiveArtifact else {
+                    throw PipelineError.actionFailed(
+                        action: action,
+                        reason: "Previous step produced no output artifact."
+                    )
+                }
+
                 do {
                     try await performAction(
                         action,
@@ -138,78 +178,113 @@ public struct PipelineEngine: Sendable {
                 }
 
             case .runCommand(let config):
-                let env = makeEnvironmentWithInjectedPath()
+                let artifactTokens = ["{input}", "{text}", "{filename}", "{ext}"]
+                let templatesToInspect = [
+                    config.command,
+                    config.customArguments,
+                    config.expectedOutputPath ?? "",
+                    config.workingDirectory ?? ""
+                ]
+                if !hasActiveArtifact,
+                   templatesToInspect.contains(where: { tmpl in artifactTokens.contains(where: { tmpl.contains($0) }) }) {
+                    throw PipelineError.stepFailed(
+                        stepIndex: index,
+                        stepDescription: step.displayName,
+                        underlyingReason: "Previous step produced no output artifact for placeholder substitution."
+                    )
+                }
+
+                var env = makeEnvironmentWithInjectedPath()
                 let shell = pipeline.shellInterpreter.isEmpty ? "/bin/zsh" : pipeline.shellInterpreter
 
-                if config.isDirectOutput {
-                    // Direct output mode: expectedOutputPath is mandatory
-                    guard let expectedRaw = config.expectedOutputPath,
-                          !expectedRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                // Never point {dir} or default workingDirectory at ephemeral temp directories
+                let effectiveDirURL = isCurrentPersistent ? currentURL.deletingLastPathComponent() : persistentFolder
+
+                // Load text for {text} and/or LEMONIN_TEXT safely
+                let usesTextPlaceholder = config.command.contains("{text}")
+                    || config.customArguments.contains("{text}")
+                    || (config.onErrorCommand?.contains("{text}") ?? false)
+
+                var resolvedText: String? = nil
+                if usesTextPlaceholder {
+                    guard hasActiveArtifact else {
                         throw PipelineError.stepFailed(
                             stepIndex: index,
                             stepDescription: step.displayName,
-                            underlyingReason: "expectedOutputPath is required when isDirectOutput is true"
+                            underlyingReason: "Cannot resolve {text}: no active artifact exists."
                         )
                     }
-
-                    // Working directory
-                    let rawWorkDir = config.workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let resolvedWorkDirPath: String
-                    if let rawWorkDir = rawWorkDir, !rawWorkDir.isEmpty {
-                        resolvedWorkDirPath = resolvePathPlaceholders(in: rawWorkDir, currentURL: currentURL, outputURL: currentURL)
-                    } else {
-                        resolvedWorkDirPath = currentURL.deletingLastPathComponent().path
-                    }
-                    let workDirURL = URL(fileURLWithPath: resolvedWorkDirPath, isDirectory: true)
-
-                    // Resolve expected output path
-                    let resolvedExpectedPath = resolvePathPlaceholders(in: expectedRaw, currentURL: currentURL, outputURL: currentURL)
-                    let expectedFileURL: URL
-                    if (resolvedExpectedPath as NSString).isAbsolutePath {
-                        expectedFileURL = URL(fileURLWithPath: resolvedExpectedPath)
-                    } else {
-                        expectedFileURL = workDirURL.appendingPathComponent(resolvedExpectedPath)
-                    }
-
-                    // Resolve shell command
-                    let resolvedCmd = resolveCommandPlaceholders(
-                        in: config.command,
-                        currentURL: currentURL,
-                        outputURL: expectedFileURL,
-                        arguments: config.customArguments
+                    let loadedText = try loadCommandText(
+                        from: currentURL,
+                        stepIndex: index,
+                        stepDescription: step.displayName
                     )
+                    resolvedText = loadedText
+                    env["LEMONIN_TEXT"] = loadedText
+                } else if hasActiveArtifact && SourceCategory.from(url: currentURL) == .text {
+                    if let optionalText = try? loadOptionalEnvText(from: currentURL) {
+                        env["LEMONIN_TEXT"] = optionalText
+                    }
+                }
 
-                    do {
-                        let (exitCode, stderrMsg) = try await runShellProcess(
-                            interpreter: shell,
-                            command: resolvedCmd,
-                            workingDirectory: workDirURL,
-                            environment: env
-                        )
-
-                        if exitCode != 0 {
-                            if let onErr = config.onErrorCommand, !onErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                let resolvedOnErr = resolveCommandPlaceholders(
-                                    in: onErr,
-                                    currentURL: currentURL,
-                                    outputURL: expectedFileURL,
-                                    arguments: config.customArguments
-                                )
-                                _ = try? await runShellProcess(
-                                    interpreter: shell,
-                                    command: resolvedOnErr,
-                                    workingDirectory: workDirURL,
-                                    environment: env
-                                )
-                            }
+                switch config.outputMode {
+                case .file:
+                    if config.isDirectOutput {
+                        guard let expectedRaw = config.expectedOutputPath,
+                              !expectedRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                             throw PipelineError.stepFailed(
                                 stepIndex: index,
                                 stepDescription: step.displayName,
-                                underlyingReason: "Process failed with exit code \(exitCode): \(stderrMsg.trimmingCharacters(in: .whitespacesAndNewlines))"
+                                underlyingReason: "expectedOutputPath is required when isDirectOutput is true"
                             )
                         }
 
-                        // Verify output file exists on disk
+                        let workDirURL = resolveWorkingDirectory(
+                            config.workingDirectory,
+                            currentURL: currentURL,
+                            outputURL: currentURL,
+                            effectiveDirURL: effectiveDirURL
+                        )
+
+                        let resolvedExpectedPath = resolvePathPlaceholders(
+                            in: expectedRaw,
+                            currentURL: currentURL,
+                            outputURL: currentURL,
+                            directoryURL: effectiveDirURL
+                        )
+                        let expectedFileURL: URL
+                        if (resolvedExpectedPath as NSString).isAbsolutePath {
+                            expectedFileURL = URL(fileURLWithPath: resolvedExpectedPath)
+                        } else {
+                            expectedFileURL = workDirURL.appendingPathComponent(resolvedExpectedPath)
+                        }
+
+                        let resolvedCmd = resolveCommandPlaceholders(
+                            in: config.command,
+                            currentURL: currentURL,
+                            outputURL: expectedFileURL,
+                            arguments: config.customArguments,
+                            directoryURL: effectiveDirURL,
+                            resolvedText: resolvedText
+                        )
+
+                        let procResult = try await executeShellCommandStep(
+                            interpreter: shell,
+                            command: resolvedCmd,
+                            workingDirectory: workDirURL,
+                            environment: env,
+                            captureStdout: false,
+                            onErrorCommand: config.onErrorCommand,
+                            currentURL: currentURL,
+                            outputURL: expectedFileURL,
+                            customArguments: config.customArguments,
+                            effectiveDirURL: effectiveDirURL,
+                            resolvedText: resolvedText,
+                            stepIndex: index,
+                            stepDescription: step.displayName
+                        )
+                        _ = procResult
+
                         guard FileManager.default.fileExists(atPath: expectedFileURL.path) else {
                             throw PipelineError.stepFailed(
                                 stepIndex: index,
@@ -221,83 +296,61 @@ public struct PipelineEngine: Sendable {
                         currentURL = expectedFileURL
                         savedOutputs.append(expectedFileURL)
                         isCurrentPersistent = true
-                    } catch is CancellationError {
-                        throw PipelineError.executionCancelled
-                    } catch let pErr as PipelineError {
-                        throw pErr
-                    } catch {
-                        throw PipelineError.stepFailed(
-                            stepIndex: index,
-                            stepDescription: step.displayName,
-                            underlyingReason: error.localizedDescription
-                        )
-                    }
-                } else {
-                    // Indirect output mode (isDirectOutput == false)
-                    let resolvedIndirectLastComponent: String
-                    if let exp = config.expectedOutputPath, !exp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let resolvedExp = resolvePathPlaceholders(in: exp, currentURL: currentURL, outputURL: currentURL)
-                        resolvedIndirectLastComponent = (resolvedExp as NSString).lastPathComponent
+                        hasActiveArtifact = true
+                        producedText = nil
                     } else {
-                        let baseName = currentURL.deletingPathExtension().lastPathComponent
-                        let ext = currentURL.pathExtension
-                        if ext.isEmpty {
-                            resolvedIndirectLastComponent = "\(baseName)_output"
+                        let resolvedIndirectLastComponent: String
+                        if let exp = config.expectedOutputPath, !exp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let resolvedExp = resolvePathPlaceholders(
+                                in: exp,
+                                currentURL: currentURL,
+                                outputURL: currentURL,
+                                directoryURL: effectiveDirURL
+                            )
+                            resolvedIndirectLastComponent = (resolvedExp as NSString).lastPathComponent
                         } else {
-                            resolvedIndirectLastComponent = "\(baseName)_output.\(ext)"
+                            let baseName = currentURL.deletingPathExtension().lastPathComponent
+                            let ext = currentURL.pathExtension
+                            if ext.isEmpty {
+                                resolvedIndirectLastComponent = "\(baseName)_output"
+                            } else {
+                                resolvedIndirectLastComponent = "\(baseName)_output.\(ext)"
+                            }
                         }
-                    }
-                    let tempOutputURL = tempDir.appendingPathComponent(resolvedIndirectLastComponent)
+                        let tempOutputURL = tempDir.appendingPathComponent(resolvedIndirectLastComponent)
 
-                    // Working directory
-                    let rawWorkDir = config.workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let resolvedWorkDirPath: String
-                    if let rawWorkDir = rawWorkDir, !rawWorkDir.isEmpty {
-                        resolvedWorkDirPath = resolvePathPlaceholders(in: rawWorkDir, currentURL: currentURL, outputURL: tempOutputURL)
-                    } else {
-                        resolvedWorkDirPath = currentURL.deletingLastPathComponent().path
-                    }
-                    let workDirURL = URL(fileURLWithPath: resolvedWorkDirPath, isDirectory: true)
+                        let workDirURL = resolveWorkingDirectory(
+                            config.workingDirectory,
+                            currentURL: currentURL,
+                            outputURL: tempOutputURL,
+                            effectiveDirURL: effectiveDirURL
+                        )
 
-                    // Resolve shell command
-                    let resolvedCmd = resolveCommandPlaceholders(
-                        in: config.command,
-                        currentURL: currentURL,
-                        outputURL: tempOutputURL,
-                        arguments: config.customArguments
-                    )
+                        let resolvedCmd = resolveCommandPlaceholders(
+                            in: config.command,
+                            currentURL: currentURL,
+                            outputURL: tempOutputURL,
+                            arguments: config.customArguments,
+                            directoryURL: effectiveDirURL,
+                            resolvedText: resolvedText
+                        )
 
-                    do {
-                        let (exitCode, stderrMsg) = try await runShellProcess(
+                        _ = try await executeShellCommandStep(
                             interpreter: shell,
                             command: resolvedCmd,
                             workingDirectory: workDirURL,
-                            environment: env
+                            environment: env,
+                            captureStdout: false,
+                            onErrorCommand: config.onErrorCommand,
+                            currentURL: currentURL,
+                            outputURL: tempOutputURL,
+                            customArguments: config.customArguments,
+                            effectiveDirURL: effectiveDirURL,
+                            resolvedText: resolvedText,
+                            stepIndex: index,
+                            stepDescription: step.displayName
                         )
 
-                        if exitCode != 0 {
-                            if let onErr = config.onErrorCommand, !onErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                let resolvedOnErr = resolveCommandPlaceholders(
-                                    in: onErr,
-                                    currentURL: currentURL,
-                                    outputURL: tempOutputURL,
-                                    arguments: config.customArguments
-                                )
-                                _ = try? await runShellProcess(
-                                    interpreter: shell,
-                                    command: resolvedOnErr,
-                                    workingDirectory: workDirURL,
-                                    environment: env
-                                )
-                            }
-                            throw PipelineError.stepFailed(
-                                stepIndex: index,
-                                stepDescription: step.displayName,
-                                underlyingReason: "Process failed with exit code \(exitCode): \(stderrMsg.trimmingCharacters(in: .whitespacesAndNewlines))"
-                            )
-                        }
-
-                        // Verify generated temp file exists
                         guard FileManager.default.fileExists(atPath: tempOutputURL.path) else {
                             throw PipelineError.stepFailed(
                                 stepIndex: index,
@@ -306,27 +359,149 @@ public struct PipelineEngine: Sendable {
                             )
                         }
 
-                        // Copy to persistent folder using FileNaming.makeUniqueDestinationURL
                         let finalDestination = FileNaming.makeUniqueDestinationURL(
                             from: tempOutputURL,
                             targetExtension: tempOutputURL.pathExtension,
                             in: persistentFolder
                         )
-                        try FileManager.default.copyItem(at: tempOutputURL, to: finalDestination)
+                        do {
+                            try FileManager.default.copyItem(at: tempOutputURL, to: finalDestination)
+                        } catch {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: error.localizedDescription
+                            )
+                        }
                         currentURL = finalDestination
                         savedOutputs.append(finalDestination)
                         isCurrentPersistent = true
-                    } catch is CancellationError {
-                        throw PipelineError.executionCancelled
-                    } catch let pErr as PipelineError {
-                        throw pErr
-                    } catch {
+                        hasActiveArtifact = true
+                        producedText = nil
+                    }
+
+                case .stdoutText:
+                    let workDirURL = resolveWorkingDirectory(
+                        config.workingDirectory,
+                        currentURL: currentURL,
+                        outputURL: currentURL,
+                        effectiveDirURL: effectiveDirURL
+                    )
+
+                    let resolvedCmd = resolveCommandPlaceholders(
+                        in: config.command,
+                        currentURL: currentURL,
+                        outputURL: currentURL,
+                        arguments: config.customArguments,
+                        directoryURL: effectiveDirURL,
+                        resolvedText: resolvedText
+                    )
+
+                    let procResult = try await executeShellCommandStep(
+                        interpreter: shell,
+                        command: resolvedCmd,
+                        workingDirectory: workDirURL,
+                        environment: env,
+                        captureStdout: true,
+                        onErrorCommand: config.onErrorCommand,
+                        currentURL: currentURL,
+                        outputURL: currentURL,
+                        customArguments: config.customArguments,
+                        effectiveDirURL: effectiveDirURL,
+                        resolvedText: resolvedText,
+                        stepIndex: index,
+                        stepDescription: step.displayName
+                    )
+
+                    if procResult.stdoutExceededLimit {
                         throw PipelineError.stepFailed(
                             stepIndex: index,
                             stepDescription: step.displayName,
-                            underlyingReason: error.localizedDescription
+                            underlyingReason: "Command stdout exceeded the 10 MB size limit."
                         )
                     }
+
+                    guard !procResult.standardOutput.isEmpty else {
+                        throw PipelineError.stepFailed(
+                            stepIndex: index,
+                            stepDescription: step.displayName,
+                            underlyingReason: "Command produced empty stdout."
+                        )
+                    }
+
+                    let stdoutFileURL = tempDir.appendingPathComponent("stdout_\(index).txt")
+                    let created = FileManager.default.createFile(
+                        atPath: stdoutFileURL.path,
+                        contents: Data(procResult.standardOutput.utf8),
+                        attributes: [.posixPermissions: 0o600]
+                    )
+                    guard created else {
+                        throw PipelineError.stepFailed(
+                            stepIndex: index,
+                            stepDescription: step.displayName,
+                            underlyingReason: "Failed to write stdout artifact to temp directory."
+                        )
+                    }
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stdoutFileURL.path)
+
+                    currentURL = stdoutFileURL
+                    temporaryFiles.append(stdoutFileURL)
+                    isCurrentPersistent = false
+                    hasActiveArtifact = true
+                    producedText = procResult.standardOutput
+
+                    // Terminal convenience: auto-copy stdout when this is the final step
+                    if index == pipeline.steps.count - 1 {
+                        let normalized = Self.stripSingleTrailingNewline(procResult.standardOutput)
+                        do {
+                            try await activeClipboard.copy(text: normalized)
+                        } catch let pError as PipelineError {
+                            throw pError
+                        } catch {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: error.localizedDescription
+                            )
+                        }
+                    }
+
+                case .none:
+                    let workDirURL = resolveWorkingDirectory(
+                        config.workingDirectory,
+                        currentURL: currentURL,
+                        outputURL: currentURL,
+                        effectiveDirURL: effectiveDirURL
+                    )
+
+                    let resolvedCmd = resolveCommandPlaceholders(
+                        in: config.command,
+                        currentURL: currentURL,
+                        outputURL: currentURL,
+                        arguments: config.customArguments,
+                        directoryURL: effectiveDirURL,
+                        resolvedText: resolvedText
+                    )
+
+                    _ = try await executeShellCommandStep(
+                        interpreter: shell,
+                        command: resolvedCmd,
+                        workingDirectory: workDirURL,
+                        environment: env,
+                        captureStdout: false,
+                        onErrorCommand: config.onErrorCommand,
+                        currentURL: currentURL,
+                        outputURL: currentURL,
+                        customArguments: config.customArguments,
+                        effectiveDirURL: effectiveDirURL,
+                        resolvedText: resolvedText,
+                        stepIndex: index,
+                        stepDescription: step.displayName
+                    )
+
+                    isCurrentPersistent = false
+                    hasActiveArtifact = false
+                    producedText = nil
                 }
             }
         }
@@ -336,8 +511,158 @@ public struct PipelineEngine: Sendable {
             sourceURL: sourceURL,
             finalURL: currentURL,
             savedOutputURLs: savedOutputs,
-            executedStepsCount: pipeline.steps.count
+            executedStepsCount: pipeline.steps.count,
+            hasOutputFile: hasActiveArtifact && isCurrentPersistent,
+            producedText: producedText
         )
+    }
+
+    private func resolveWorkingDirectory(
+        _ workingDirectory: String?,
+        currentURL: URL,
+        outputURL: URL,
+        effectiveDirURL: URL
+    ) -> URL {
+        let trimmed = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed = trimmed, !trimmed.isEmpty {
+            let resolvedPath = resolvePathPlaceholders(
+                in: trimmed,
+                currentURL: currentURL,
+                outputURL: outputURL,
+                directoryURL: effectiveDirURL
+            )
+            return URL(fileURLWithPath: resolvedPath, isDirectory: true)
+        }
+        return effectiveDirURL
+    }
+
+    private func loadCommandText(
+        from url: URL,
+        stepIndex: Int,
+        stepDescription: String
+    ) throws -> String {
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? NSNumber,
+           size.intValue > Self.maxCommandTextBytes {
+            throw PipelineError.stepFailed(
+                stepIndex: stepIndex,
+                stepDescription: stepDescription,
+                underlyingReason: "Input exceeds 128 KB limit for {text}; use {input} to read larger files."
+            )
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw PipelineError.stepFailed(
+                stepIndex: stepIndex,
+                stepDescription: stepDescription,
+                underlyingReason: "Failed to read input text: \(error.localizedDescription)"
+            )
+        }
+
+        guard data.count <= Self.maxCommandTextBytes else {
+            throw PipelineError.stepFailed(
+                stepIndex: stepIndex,
+                stepDescription: stepDescription,
+                underlyingReason: "Input exceeds 128 KB limit for {text}; use {input} to read larger files."
+            )
+        }
+
+        guard !data.contains(0x00) else {
+            throw PipelineError.stepFailed(
+                stepIndex: stepIndex,
+                stepDescription: stepDescription,
+                underlyingReason: "Input contains binary NUL bytes and cannot be substituted into {text}."
+            )
+        }
+
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw PipelineError.stepFailed(
+                stepIndex: stepIndex,
+                stepDescription: stepDescription,
+                underlyingReason: "Input is not valid UTF-8 text for {text}."
+            )
+        }
+        return text
+    }
+
+    private func loadOptionalEnvText(from url: URL) throws -> String? {
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? NSNumber,
+           size.intValue > Self.maxCommandTextBytes {
+            return nil
+        }
+        let data = try Data(contentsOf: url)
+        guard data.count <= Self.maxCommandTextBytes, !data.contains(0x00) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func executeShellCommandStep(
+        interpreter: String,
+        command: String,
+        workingDirectory: URL,
+        environment: [String: String],
+        captureStdout: Bool,
+        onErrorCommand: String?,
+        currentURL: URL,
+        outputURL: URL,
+        customArguments: String,
+        effectiveDirURL: URL,
+        resolvedText: String?,
+        stepIndex: Int,
+        stepDescription: String
+    ) async throws -> ShellProcessResult {
+        do {
+            let procResult = try await runShellProcessDetailed(
+                interpreter: interpreter,
+                command: command,
+                workingDirectory: workingDirectory,
+                environment: environment,
+                captureStdout: captureStdout
+            )
+
+            if procResult.exitCode != 0 {
+                if let onErr = onErrorCommand,
+                   !onErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let resolvedOnErr = resolveCommandPlaceholders(
+                        in: onErr,
+                        currentURL: currentURL,
+                        outputURL: outputURL,
+                        arguments: customArguments,
+                        directoryURL: effectiveDirURL,
+                        resolvedText: resolvedText
+                    )
+                    _ = try? await runShellProcessDetailed(
+                        interpreter: interpreter,
+                        command: resolvedOnErr,
+                        workingDirectory: workingDirectory,
+                        environment: environment,
+                        captureStdout: false
+                    )
+                }
+                throw PipelineError.stepFailed(
+                    stepIndex: stepIndex,
+                    stepDescription: stepDescription,
+                    underlyingReason: "Process failed with exit code \(procResult.exitCode): \(procResult.standardError.trimmingCharacters(in: .whitespacesAndNewlines))"
+                )
+            }
+
+            return procResult
+        } catch is CancellationError {
+            throw PipelineError.executionCancelled
+        } catch let pErr as PipelineError {
+            throw pErr
+        } catch {
+            throw PipelineError.stepFailed(
+                stepIndex: stepIndex,
+                stepDescription: stepDescription,
+                underlyingReason: error.localizedDescription
+            )
+        }
     }
 
     private func performAction(
@@ -352,6 +677,24 @@ public struct PipelineEngine: Sendable {
             let category = SourceCategory.from(url: fileURL)
             if category == .image {
                 try await clipboardManager.copy(imageAt: fileURL, isPersistent: isPersistent)
+            } else if category == .text {
+                let data: Data
+                do {
+                    data = try Data(contentsOf: fileURL)
+                } catch {
+                    throw PipelineError.actionFailed(
+                        action: .copyToClipboard,
+                        reason: "Cannot read text file \(fileURL.lastPathComponent): \(error.localizedDescription)"
+                    )
+                }
+                guard let text = TextConverter.decodeStrictText(from: data) else {
+                    throw PipelineError.actionFailed(
+                        action: .copyToClipboard,
+                        reason: "Cannot decode UTF-8/UTF-16 text from \(fileURL.lastPathComponent)."
+                    )
+                }
+                let normalized = Self.stripSingleTrailingNewline(text)
+                try await clipboardManager.copy(text: normalized)
             } else {
                 guard isPersistent else {
                     throw PipelineError.actionFailed(
@@ -391,6 +734,7 @@ extension ConversionEngine {
         pipeline: ConversionPipeline,
         sourceURL: URL,
         destinationFolder: URL? = nil,
+        isSourcePersistent: Bool = true,
         clipboardManager: (any ClipboardManaging)? = nil,
         workspaceManager: (any WorkspaceManaging)? = nil
     ) async throws -> PipelineExecutionResult {
@@ -399,7 +743,12 @@ extension ConversionEngine {
             clipboardManager: clipboardManager,
             workspaceManager: workspaceManager
         )
-        return try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: destinationFolder)
+        return try await engine.execute(
+            pipeline: pipeline,
+            sourceURL: sourceURL,
+            destinationFolder: destinationFolder,
+            isSourcePersistent: isSourcePersistent
+        )
     }
 }
 
@@ -412,16 +761,45 @@ public func shellEscape(_ string: String) -> String {
     return "'" + string.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
-/// Resolves placeholders for a shell command, applying POSIX escaping to file paths and components.
+private func replacePlaceholdersSinglePass(
+    in input: String,
+    replacements: [(placeholder: String, value: String)]
+) -> String {
+    var result = ""
+    result.reserveCapacity(input.count)
+
+    var index = input.startIndex
+    while index < input.endIndex {
+        if input[index] == "{" {
+            var matched = false
+            for (placeholder, value) in replacements {
+                if input[index...].hasPrefix(placeholder) {
+                    result.append(value)
+                    index = input.index(index, offsetBy: placeholder.count)
+                    matched = true
+                    break
+                }
+            }
+            if matched { continue }
+        }
+        result.append(input[index])
+        index = input.index(after: index)
+    }
+    return result
+}
+
+/// Resolves placeholders for a shell command in a single linear pass, applying POSIX escaping to file paths and text.
 public func resolveCommandPlaceholders(
     in template: String,
     currentURL: URL,
     outputURL: URL,
-    arguments: String
+    arguments: String,
+    directoryURL: URL? = nil,
+    resolvedText: String? = nil
 ) -> String {
     let filename = currentURL.deletingPathExtension().lastPathComponent
     let ext = currentURL.pathExtension
-    let dir = currentURL.deletingLastPathComponent().path
+    let dir = (directoryURL ?? currentURL.deletingLastPathComponent()).path
 
     let escapedInput = shellEscape(currentURL.path)
     let escapedOutput = shellEscape(outputURL.path)
@@ -429,57 +807,58 @@ public func resolveCommandPlaceholders(
     let escapedExt = shellEscape(ext)
     let escapedDir = shellEscape(dir)
 
-    var result = template
-
-    // Normalize any pre-existing user quotes around placeholders:
-    // e.g., "\"{input}\"" or "'{input}'" -> "{input}"
-    result = result.replacingOccurrences(of: "\"{input}\"", with: "{input}")
-                   .replacingOccurrences(of: "'{input}'", with: "{input}")
-                   .replacingOccurrences(of: "\"{output}\"", with: "{output}")
-                   .replacingOccurrences(of: "'{output}'", with: "{output}")
-                   .replacingOccurrences(of: "\"{dir}\"", with: "{dir}")
-                   .replacingOccurrences(of: "'{dir}'", with: "{dir}")
-                   .replacingOccurrences(of: "\"{filename}\"", with: "{filename}")
-                   .replacingOccurrences(of: "'{filename}'", with: "{filename}")
-                   .replacingOccurrences(of: "\"{ext}\"", with: "{ext}")
-                   .replacingOccurrences(of: "'{ext}'", with: "{ext}")
-
-    // Replace placeholders with safely escaped arguments
-    result = result.replacingOccurrences(of: "{input}", with: escapedInput)
-                   .replacingOccurrences(of: "{output}", with: escapedOutput)
-                   .replacingOccurrences(of: "{filename}", with: escapedFilename)
-                   .replacingOccurrences(of: "{ext}", with: escapedExt)
-                   .replacingOccurrences(of: "{dir}", with: escapedDir)
-
-    // Handle {arguments}: user flags are NOT shell escaped as a single quote string
-    if result.contains("{arguments}") {
-        result = result.replacingOccurrences(of: "{arguments}", with: arguments)
+    // 1. Resolve {arguments} on the raw template first (never re-scan substituted values)
+    var working = template
+    if working.contains("{arguments}") {
+        working = working.replacingOccurrences(of: "{arguments}", with: arguments)
     } else {
         let trimmedArgs = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedArgs.isEmpty {
-            result += " " + trimmedArgs
+            working += " " + trimmedArgs
         }
     }
 
-    return result
+    // 2. Normalize exact quote wrappers on the template before substitution
+    var tokens: [(placeholder: String, value: String)] = [
+        ("{input}", escapedInput),
+        ("{output}", escapedOutput),
+        ("{filename}", escapedFilename),
+        ("{ext}", escapedExt),
+        ("{dir}", escapedDir)
+    ]
+    if let resolvedText {
+        tokens.append(("{text}", shellEscape(resolvedText)))
+    }
+
+    for (placeholder, _) in tokens {
+        working = working
+            .replacingOccurrences(of: "\"\(placeholder)\"", with: placeholder)
+            .replacingOccurrences(of: "'\(placeholder)'", with: placeholder)
+    }
+
+    // 3. Single-pass linear scan so substituted values are never re-scanned
+    return replacePlaceholdersSinglePass(in: working, replacements: tokens)
 }
 
 /// Resolves placeholders as raw filesystem paths for Swift FileManager (NO QUOTES).
 public func resolvePathPlaceholders(
     in template: String,
     currentURL: URL,
-    outputURL: URL
+    outputURL: URL,
+    directoryURL: URL? = nil
 ) -> String {
     let filename = currentURL.deletingPathExtension().lastPathComponent
     let ext = currentURL.pathExtension
-    let dir = currentURL.deletingLastPathComponent().path
+    let dir = (directoryURL ?? currentURL.deletingLastPathComponent()).path
 
-    return template
-        .replacingOccurrences(of: "{input}", with: currentURL.path)
-        .replacingOccurrences(of: "{output}", with: outputURL.path)
-        .replacingOccurrences(of: "{filename}", with: filename)
-        .replacingOccurrences(of: "{ext}", with: ext)
-        .replacingOccurrences(of: "{dir}", with: dir)
+    let replacements: [(placeholder: String, value: String)] = [
+        ("{input}", currentURL.path),
+        ("{output}", outputURL.path),
+        ("{filename}", filename),
+        ("{ext}", ext),
+        ("{dir}", dir)
+    ]
+    return replacePlaceholdersSinglePass(in: template, replacements: replacements)
 }
 
 /// Generates an environment dictionary with common PATH directories auto-injected.
@@ -517,35 +896,225 @@ public func makeEnvironmentWithInjectedPath() -> [String: String] {
     return env
 }
 
-/// Thread-safe wrapper for Process instance to satisfy Swift 6 Sendable constraints in task cancellation handlers.
-public final class ProcessBox: @unchecked Sendable {
-    public let process: Process
-    public init(_ process: Process) {
-        self.process = process
-    }
-    public func terminate() {
-        if process.isRunning {
-            process.terminate()
-        }
+/// Detailed result from executing a shell subprocess.
+public struct ShellProcessResult: Sendable, Equatable {
+    public let exitCode: Int32
+    public let standardOutput: String
+    public let standardError: String
+    public let stdoutExceededLimit: Bool
+
+    public init(
+        exitCode: Int32,
+        standardOutput: String,
+        standardError: String,
+        stdoutExceededLimit: Bool = false
+    ) {
+        self.exitCode = exitCode
+        self.standardOutput = standardOutput
+        self.standardError = standardError
+        self.stdoutExceededLimit = stdoutExceededLimit
     }
 }
 
-/// Thread-safe buffer for capturing subprocess output data without Swift 6 capture warnings.
+/// Thread-safe bounded buffer for capturing subprocess output data under Swift 6.
 final class ProcessBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
+    private let maxBytes: Int
+    private var didExceedLimit = false
+
+    init(maxBytes: Int = Int.max) {
+        self.maxBytes = maxBytes
+    }
 
     func append(_ chunk: Data) {
         guard !chunk.isEmpty else { return }
         lock.lock()
-        data.append(chunk)
-        lock.unlock()
+        defer { lock.unlock() }
+        if data.count >= maxBytes {
+            didExceedLimit = true
+            return
+        }
+        let remaining = maxBytes - data.count
+        if chunk.count > remaining {
+            data.append(chunk.prefix(remaining))
+            didExceedLimit = true
+        } else {
+            data.append(chunk)
+        }
     }
 
-    func stringValue() -> String {
+    func snapshot() -> (text: String, exceeded: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        return String(data: data, encoding: .utf8) ?? ""
+        return (String(decoding: data, as: UTF8.self), didExceedLimit)
+    }
+}
+
+private final class TerminationState: @unchecked Sendable {
+    private let lock = NSLock()
+    var status: Int32 = 0
+    var reason: Process.TerminationReason = .exit
+
+    func update(status: Int32, reason: Process.TerminationReason) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.status = status
+        self.reason = reason
+    }
+
+    func read() -> (status: Int32, reason: Process.TerminationReason) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (status, reason)
+    }
+}
+
+private final class ProcessCancellationState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var process: Process?
+    private var continuationBox: ResumeBox<ShellProcessResult>?
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func attach(process: Process, continuation: ResumeBox<ShellProcessResult>) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelled {
+            return false
+        }
+        self.process = process
+        self.continuationBox = continuation
+        return true
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let proc = process
+        let box = continuationBox
+        lock.unlock()
+
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+        box?.resume(with: .failure(CancellationError()))
+    }
+}
+
+private func drainPipeToEOF(
+    handle: FileHandle,
+    buffer: ProcessBuffer?
+) {
+    while true {
+        var shouldContinue = false
+        autoreleasepool {
+            if let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty {
+                buffer?.append(chunk)
+                shouldContinue = true
+            }
+        }
+        if !shouldContinue {
+            break
+        }
+    }
+}
+
+/// Runs a shell command asynchronously with race-free EOF pipe draining, bounded memory capture, and cancellation.
+public func runShellProcessDetailed(
+    interpreter: String,
+    command: String,
+    workingDirectory: URL,
+    environment: [String: String],
+    captureStdout: Bool = false,
+    maxStdoutBytes: Int = PipelineEngine.defaultMaxStdoutBytes,
+    maxStderrBytes: Int = PipelineEngine.defaultMaxStderrBytes
+) async throws -> ShellProcessResult {
+    let cancelState = ProcessCancellationState()
+
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            let continuationBox = ResumeBox(continuation)
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: interpreter)
+            process.arguments = ["-c", command]
+            process.currentDirectoryURL = workingDirectory
+            process.environment = environment
+
+            guard cancelState.attach(process: process, continuation: continuationBox),
+                  !Task.isCancelled else {
+                continuationBox.resume(with: .failure(CancellationError()))
+                return
+            }
+
+            let stdoutPipe = Pipe()
+            let stderrPipe = Pipe()
+            process.standardOutput = stdoutPipe
+            process.standardError = stderrPipe
+
+            let stdoutBuffer = captureStdout ? ProcessBuffer(maxBytes: maxStdoutBytes) : nil
+            let stderrBuffer = ProcessBuffer(maxBytes: maxStderrBytes)
+            let terminationState = TerminationState()
+            let group = DispatchGroup()
+
+            group.enter() // 1: termination
+            group.enter() // 2: stdout EOF drain
+            group.enter() // 3: stderr EOF drain
+
+            process.terminationHandler = { proc in
+                terminationState.update(status: proc.terminationStatus, reason: proc.terminationReason)
+                group.leave()
+            }
+
+            do {
+                try process.run()
+            } catch {
+                continuationBox.resume(with: .failure(error))
+                return
+            }
+
+            let stdoutHandle = stdoutPipe.fileHandleForReading
+            let stderrHandle = stderrPipe.fileHandleForReading
+
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                drainPipeToEOF(handle: stdoutHandle, buffer: stdoutBuffer)
+            }
+
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                drainPipeToEOF(handle: stderrHandle, buffer: stderrBuffer)
+            }
+
+            group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                let (status, reason) = terminationState.read()
+                if cancelState.isCancelled || Task.isCancelled || reason == .uncaughtSignal || status == 15 {
+                    continuationBox.resume(with: .failure(CancellationError()))
+                    return
+                }
+
+                let stdoutSnapshot = stdoutBuffer?.snapshot() ?? (text: "", exceeded: false)
+                let stderrSnapshot = stderrBuffer.snapshot()
+                continuationBox.resume(
+                    with: .success(
+                        ShellProcessResult(
+                            exitCode: status,
+                            standardOutput: stdoutSnapshot.text,
+                            standardError: stderrSnapshot.text,
+                            stdoutExceededLimit: stdoutSnapshot.exceeded
+                        )
+                    )
+                )
+            }
+        }
+    } onCancel: {
+        cancelState.cancel()
     }
 }
 
@@ -556,64 +1125,14 @@ public func runShellProcess(
     workingDirectory: URL,
     environment: [String: String]
 ) async throws -> (exitCode: Int32, standardError: String) {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: interpreter)
-    process.arguments = ["-c", command]
-    process.currentDirectoryURL = workingDirectory
-    process.environment = environment
-
-    let stdoutPipe = Pipe()
-    let stderrPipe = Pipe()
-    process.standardOutput = stdoutPipe
-    process.standardError = stderrPipe
-
-    let box = ProcessBox(process)
-
-    return try await withTaskCancellationHandler {
-        try await withCheckedThrowingContinuation { continuation in
-            let stderrBuffer = ProcessBuffer()
-            let continuationBox = ResumeBox(continuation)
-
-            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                stderrBuffer.append(chunk)
-            }
-
-            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-                _ = handle.availableData
-            }
-
-            process.terminationHandler = { proc in
-                // Close handlers to prevent further callbacks
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-
-                // Drain trailing data from buffer before closing
-                let remainingStderr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                _ = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-
-                stderrBuffer.append(remainingStderr)
-                let errStr = stderrBuffer.stringValue()
-
-                // Check cancellation or signal termination
-                if Task.isCancelled || proc.terminationReason == .uncaughtSignal || proc.terminationStatus == 15 {
-                    continuationBox.resume(with: .failure(CancellationError()))
-                } else {
-                    continuationBox.resume(with: .success((proc.terminationStatus, errStr)))
-                }
-            }
-
-            do {
-                try process.run()
-            } catch {
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-                continuationBox.resume(with: .failure(error))
-            }
-        }
-    } onCancel: {
-        box.terminate()
-    }
+    let detailed = try await runShellProcessDetailed(
+        interpreter: interpreter,
+        command: command,
+        workingDirectory: workingDirectory,
+        environment: environment,
+        captureStdout: false
+    )
+    return (detailed.exitCode, detailed.standardError)
 }
 
 private final class ResumeBox<T: Sendable>: @unchecked Sendable {
