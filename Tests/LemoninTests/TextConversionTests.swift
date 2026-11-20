@@ -1133,6 +1133,9 @@ struct TextConversionTests {
 
         let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         assert(converter.availableTargets() == [.txt, .md, .pdf])
+        prefs.setEnabledSlices([.pdf, .txt], for: .text)
+        assert(converter.availableTargets() == [.pdf, .txt], "Plain text targets must respect enabled and ordered .text slices")
+        prefs.setEnabledSlices([.txt, .md, .pdf], for: .text)
         assert(converter.availablePipelines().map(\.id) == ["upper-clip"])
 
         // Convert to .md and verify output folder is customOut (NOT temp staging dir) + temp cleaned up

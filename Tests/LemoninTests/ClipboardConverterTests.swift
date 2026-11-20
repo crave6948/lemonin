@@ -17,11 +17,12 @@ struct ClipboardConverterTests {
         }
 
         try await testAvailableTargetsSingleFile(tempDir: tempDir)
-        try await testAvailableTargetsRawImage()
-        try await testAvailableTargetsEmptyClipboard()
+        try await testAvailableTargetsRawImage(tempDir: tempDir)
+        try await testAvailableTargetsEmptyClipboard(tempDir: tempDir)
+        try await testAvailableTargetsRespectsPreferences(tempDir: tempDir)
         try await testConvertSingleFileURL(tempDir: tempDir)
         try await testConvertRawImageDataToPDF(tempDir: tempDir)
-        try await testConvertEmptyClipboardThrows()
+        try await testConvertEmptyClipboardThrows(tempDir: tempDir)
         try await testConvertMultipleFileURLs(tempDir: tempDir)
         try await testCorruptedDataThrows(tempDir: tempDir)
         try await testCustomDestinationFolder(tempDir: tempDir)
@@ -32,13 +33,16 @@ struct ClipboardConverterTests {
 
     // MARK: - 1. Available Targets: Single File
     static func testAvailableTargetsSingleFile(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
         let samplePNG = tempDir.appendingPathComponent("test_image.png")
         try createSyntheticPNG(at: samplePNG, width: 32, height: 32)
 
         let mockClipboard = MockClipboardManager()
         mockClipboard.stagedContent = .fileURLs([samplePNG])
 
-        let converter = ClipboardConverter(clipboardManager: mockClipboard)
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let targets = converter.availableTargets()
 
         assert(!targets.isEmpty, "Available targets for PNG file must not be empty")
@@ -49,32 +53,162 @@ struct ClipboardConverterTests {
     }
 
     // MARK: - 2. Available Targets: Raw Image Data
-    static func testAvailableTargetsRawImage() async throws {
+    static func testAvailableTargetsRawImage(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
         let pngData = makeSyntheticPNGData(width: 32, height: 32)
 
         let mockClipboard = MockClipboardManager()
         mockClipboard.stagedContent = .rawImageData(pngData)
 
-        let converter = ClipboardConverter(clipboardManager: mockClipboard)
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let targets = converter.availableTargets()
 
-        let expected: [TargetFormat] = [.png, .jpeg, .webp, .pdf, .heic, .tiff]
-        assert(targets == expected, "Available targets for raw image data must match [PNG, JPEG, WebP, PDF, HEIC, TIFF]")
+        let expectedDefault: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .tiff]
+        assert(targets == expectedDefault, "Default raw image targets must match enabled .image slices [PDF, WebP, JPEG, PNG, TIFF], got \(targets)")
+
+        // Enabling HEIC, disabling TIFF, and reordering slices must be reflected immediately
+        prefs.setEnabledSlices([.heic, .png, .webp], for: .image)
+        assert(converter.availableTargets() == [.heic, .png, .webp], "Raw image targets must respect custom slice order and enabled set")
+
+        // Empty raw image data must return empty list
+        mockClipboard.stagedContent = .rawImageData(Data())
+        assert(converter.availableTargets().isEmpty, "Empty raw image data must return no targets")
     }
 
     // MARK: - 3. Available Targets: Empty Clipboard
-    static func testAvailableTargetsEmptyClipboard() async throws {
+    static func testAvailableTargetsEmptyClipboard(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
         let mockClipboard = MockClipboardManager()
         mockClipboard.stagedContent = .empty
 
-        let converter = ClipboardConverter(clipboardManager: mockClipboard)
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let targets = converter.availableTargets()
 
         assert(targets.isEmpty, "Available targets for empty clipboard must be empty")
     }
 
+    // MARK: - 3b. Available Targets Respects Slice Preferences
+    static func testAvailableTargetsRespectsPreferences(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
+        let mockClipboard = MockClipboardManager()
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
+
+        let png1 = tempDir.appendingPathComponent("slice_a.png")
+        let png2 = tempDir.appendingPathComponent("slice_b.png")
+        let jpg1 = tempDir.appendingPathComponent("slice_c.jpg")
+        let gif1 = tempDir.appendingPathComponent("slice_anim.gif")
+        let pdf1 = tempDir.appendingPathComponent("slice_doc1.pdf")
+        let pdf2 = tempDir.appendingPathComponent("slice_doc2.pdf")
+        let mp41 = tempDir.appendingPathComponent("slice_vid.mp4")
+        let txt1 = tempDir.appendingPathComponent("slice_note.txt")
+        let md1 = tempDir.appendingPathComponent("slice_readme.markdown")
+        let zip1 = tempDir.appendingPathComponent("slice_archive.zip")
+
+        // 1. Single PNG: excludes matching .png, default-unchecked .heic, and non-convertible .mp4
+        mockClipboard.stagedContent = .fileURLs([png1])
+        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .tiff])
+        prefs.setEnabledSlices([.heic, .webp], for: .image)
+        assert(converter.availableTargets() == [.heic, .webp])
+        prefs.setEnabledSlices([.png], for: .image)
+        assert(converter.availableTargets().isEmpty, "Single PNG when only .png slice is enabled must have no targets")
+
+        // 2. Single GIF: includes .mp4 only when .mp4 is enabled for .image
+        mockClipboard.stagedContent = .fileURLs([gif1])
+        prefs.setEnabledSlices([.mp4, .png], for: .image)
+        assert(converter.availableTargets() == [.mp4, .png])
+        prefs.setEnabledSlices([.png, .webp], for: .image)
+        assert(converter.availableTargets() == [.png, .webp])
+
+        // 3. Single PDF: respects .pdf slices and order
+        mockClipboard.stagedContent = .fileURLs([pdf1])
+        assert(converter.availableTargets() == [.png, .jpeg])
+        prefs.setEnabledSlices([.webp, .png], for: .pdf)
+        assert(converter.availableTargets() == [.webp, .png])
+
+        // 4. Single MP4 video: respects .video slices
+        mockClipboard.stagedContent = .fileURLs([mp41])
+        assert(converter.availableTargets() == [.m4a, .gif])
+        prefs.setEnabledSlices([.m4a, .mp4], for: .video)
+        assert(converter.availableTargets() == [.m4a])
+
+        // 5. Single .txt and .markdown files: respects .text slices and extension aliases
+        prefs.setEnabledSlices(SourceCategory.text.defaultTargetFormats, for: .text)
+        mockClipboard.stagedContent = .fileURLs([txt1])
+        assert(converter.availableTargets() == [.md, .pdf])
+        mockClipboard.stagedContent = .fileURLs([md1])
+        assert(converter.availableTargets() == [.txt, .pdf])
+        prefs.setEnabledSlices([.pdf, .txt], for: .text)
+        mockClipboard.stagedContent = .fileURLs([txt1])
+        assert(converter.availableTargets() == [.pdf])
+        mockClipboard.stagedContent = .fileURLs([md1])
+        assert(converter.availableTargets() == [.pdf, .txt])
+
+        // 6. Unsupported single file and empty URL array
+        mockClipboard.stagedContent = .fileURLs([zip1])
+        assert(converter.availableTargets().isEmpty)
+        mockClipboard.stagedContent = .fileURLs([])
+        assert(converter.availableTargets().isEmpty)
+
+        // 7. Multi-file all images: [png1, png2] and mixed extensions [png1, jpg1]
+        prefs.setEnabledSlices(SourceCategory.image.defaultTargetFormats, for: .image)
+        mockClipboard.stagedContent = .fileURLs([png1, png2])
+        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .tiff])
+        prefs.setEnabledSlices([.tiff, .webp], for: .image)
+        assert(converter.availableTargets() == [.tiff, .webp])
+
+        prefs.setEnabledSlices([.png, .jpeg, .webp], for: .image)
+        mockClipboard.stagedContent = .fileURLs([png1, jpg1])
+        assert(converter.availableTargets() == [.png, .jpeg, .webp])
+
+        // 8. Multi-file all PDFs: preserves PDF merge + enabled .pdf slices
+        prefs.setEnabledSlices(SourceCategory.pdf.defaultTargetFormats, for: .pdf)
+        mockClipboard.stagedContent = .fileURLs([pdf1, pdf2])
+        assert(converter.availableTargets() == [.pdf, .png, .jpeg])
+        prefs.setEnabledSlices([.webp, .png], for: .pdf)
+        assert(converter.availableTargets() == [.pdf, .webp, .png])
+
+        // 9. Multi-file mixed image + PDF: order-independent, intersection of enabled .image and .pdf slices
+        prefs.setEnabledSlices(SourceCategory.image.defaultTargetFormats, for: .image)
+        prefs.setEnabledSlices(SourceCategory.pdf.defaultTargetFormats, for: .pdf)
+        mockClipboard.stagedContent = .fileURLs([png1, pdf1])
+        let mixedForward = converter.availableTargets()
+        mockClipboard.stagedContent = .fileURLs([pdf1, png1])
+        let mixedReverse = converter.availableTargets()
+        assert(mixedForward == [.pdf, .jpeg, .png])
+        assert(mixedReverse == mixedForward, "Mixed image+PDF targets must be order-independent")
+
+        prefs.setEnabledSlices([.jpeg, .pdf, .png], for: .image)
+        prefs.setEnabledSlices([.png, .jpeg], for: .pdf)
+        assert(converter.availableTargets(for: .fileURLs([png1, pdf1])) == [.jpeg, .pdf, .png])
+        assert(converter.availableTargets(for: .fileURLs([pdf1, png1])) == [.jpeg, .pdf, .png])
+
+        // Unchecking .pdf from .image disables .pdf merge in mixed selections
+        prefs.setEnabledSlices([.jpeg, .png], for: .image)
+        assert(converter.availableTargets(for: .fileURLs([png1, pdf1])) == [.jpeg, .png])
+
+        // 10. Plain text: whitespace-only returns empty, custom .text slices filter & order, explicit parameter works
+        mockClipboard.stagedContent = .plainText("  \n\t ")
+        assert(converter.availableTargets().isEmpty)
+
+        prefs.setEnabledSlices([.pdf, .txt], for: .text)
+        mockClipboard.stagedContent = .plainText("hello")
+        assert(converter.availableTargets() == [.pdf, .txt])
+
+        mockClipboard.stagedContent = .empty
+        assert(converter.availableTargets(for: .plainText("hello")) == [.pdf, .txt])
+    }
+
     // MARK: - 4. Convert Single File URL
     static func testConvertSingleFileURL(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
         let samplePNG = tempDir.appendingPathComponent("single_convert.png")
         try createSyntheticPNG(at: samplePNG, width: 32, height: 32)
 
@@ -84,7 +218,7 @@ struct ClipboardConverterTests {
         let outFolder = tempDir.appendingPathComponent("out_single")
         try FileManager.default.createDirectory(at: outFolder, withIntermediateDirectories: true)
 
-        let converter = ClipboardConverter(clipboardManager: mockClipboard)
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let result = try await converter.convert(to: .jpeg, destinationFolder: outFolder)
 
         assert(result.sourceURL == samplePNG, "Source URL must match input file")
@@ -95,6 +229,9 @@ struct ClipboardConverterTests {
 
     // MARK: - 5. Convert Raw Image Data to PDF (verifying temp file cleanup)
     static func testConvertRawImageDataToPDF(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
         let pngData = makeSyntheticPNGData(width: 48, height: 48)
 
         let mockClipboard = MockClipboardManager()
@@ -103,7 +240,7 @@ struct ClipboardConverterTests {
         let outFolder = tempDir.appendingPathComponent("out_raw_pdf")
         try FileManager.default.createDirectory(at: outFolder, withIntermediateDirectories: true)
 
-        let converter = ClipboardConverter(clipboardManager: mockClipboard)
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let result = try await converter.convert(to: .pdf, destinationFolder: outFolder)
 
         // Verify output PDF
@@ -120,11 +257,14 @@ struct ClipboardConverterTests {
     }
 
     // MARK: - 6. Convert Empty Clipboard Throws
-    static func testConvertEmptyClipboardThrows() async throws {
+    static func testConvertEmptyClipboardThrows(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
         let mockClipboard = MockClipboardManager()
         mockClipboard.stagedContent = .empty
 
-        let converter = ClipboardConverter(clipboardManager: mockClipboard)
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
 
         do {
             _ = try await converter.convert(to: .pdf)
@@ -138,6 +278,9 @@ struct ClipboardConverterTests {
 
     // MARK: - 7. Convert Multiple File URLs (Merge to PDF)
     static func testConvertMultipleFileURLs(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
         let img1 = tempDir.appendingPathComponent("multi_1.png")
         let img2 = tempDir.appendingPathComponent("multi_2.png")
         try createSyntheticPNG(at: img1, width: 32, height: 32)
@@ -149,7 +292,7 @@ struct ClipboardConverterTests {
         let outFolder = tempDir.appendingPathComponent("out_multi")
         try FileManager.default.createDirectory(at: outFolder, withIntermediateDirectories: true)
 
-        let converter = ClipboardConverter(clipboardManager: mockClipboard)
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let targets = converter.availableTargets()
         assert(targets.contains(.pdf), "Multiple images should offer PDF merge target")
 
@@ -161,12 +304,15 @@ struct ClipboardConverterTests {
 
     // MARK: - 8. Corrupted Data Throws
     static func testCorruptedDataThrows(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
         let garbageData = Data("this is definitely not a valid image file".utf8)
 
         let mockClipboard = MockClipboardManager()
         mockClipboard.stagedContent = .rawImageData(garbageData)
 
-        let converter = ClipboardConverter(clipboardManager: mockClipboard)
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
 
         do {
             _ = try await converter.convert(to: .pdf, destinationFolder: tempDir)
@@ -180,17 +326,12 @@ struct ClipboardConverterTests {
 
     // MARK: - 9. Custom Destination Folder via Preferences
     static func testCustomDestinationFolder(tempDir: URL) async throws {
-        let suiteName = "com.arako.lemonin.test.clip.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let prefs = AppPreferences(defaults: defaults)
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
 
         let customFolder = tempDir.appendingPathComponent("custom_pref_dest")
         try FileManager.default.createDirectory(at: customFolder, withIntermediateDirectories: true)
         prefs.customOutputFolderURL = customFolder
-
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
 
         let pngData = makeSyntheticPNGData(width: 32, height: 32)
         let mockClipboard = MockClipboardManager()
@@ -217,6 +358,20 @@ struct ClipboardConverterTests {
     }
 
     // MARK: - Helpers
+
+    private static func makeIsolatedPreferences(tempDir: URL) -> (prefs: AppPreferences, cleanup: () -> Void) {
+        let id = UUID().uuidString
+        let suiteName = "com.arako.lemonin.test.clip.\(id)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let pipesDir = tempDir.appendingPathComponent("clip_pipes_\(id)")
+        let backupsDir = tempDir.appendingPathComponent("clip_backups_\(id)")
+        let prefs = AppPreferences(defaults: defaults, pipelinesDirectoryURL: pipesDir, backupsDirectoryURL: backupsDir)
+        return (prefs, {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: pipesDir)
+            try? FileManager.default.removeItem(at: backupsDir)
+        })
+    }
 
     private static func createSyntheticPNG(at url: URL, width: Int, height: Int) throws {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
