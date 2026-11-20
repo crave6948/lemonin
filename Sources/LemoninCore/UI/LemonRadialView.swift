@@ -32,21 +32,53 @@ public struct LemonRadialView: View {
 
     /// Formats a compact single-line preview snippet for dragged text in the center hub.
     public static func previewSnippet(for text: String, maxLength: Int = 18) -> String {
-        let lines = text.components(separatedBy: .newlines)
-        guard let firstNonEmpty = lines
-            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty }) else {
+        let limit = max(1, maxLength)
+        let maxScannedScalars = max(limit * 4, 256)
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        let newlines = CharacterSet.newlines
+
+        var scalars = text.unicodeScalars.makeIterator()
+        var firstNonWhitespace: UnicodeScalar?
+        var leadingScanned = 0
+        while leadingScanned < 1024, let scalar = scalars.next() {
+            leadingScanned += 1
+            if !whitespace.contains(scalar) {
+                firstNonWhitespace = scalar
+                break
+            }
+        }
+
+        guard let startScalar = firstNonWhitespace else {
             return "Text"
         }
-        let collapsed = firstNonEmpty
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        guard !collapsed.isEmpty else { return "Text" }
-        if collapsed.count <= maxLength {
-            return collapsed
+
+        var collapsed = String.UnicodeScalarView()
+        collapsed.append(startScalar)
+        var lineScanned = 1
+        var pendingSpace = false
+
+        while lineScanned < maxScannedScalars, let scalar = scalars.next() {
+            lineScanned += 1
+            if newlines.contains(scalar) {
+                break
+            }
+            if whitespace.contains(scalar) {
+                pendingSpace = true
+                continue
+            }
+            if pendingSpace {
+                collapsed.append(" ")
+                pendingSpace = false
+            }
+            collapsed.append(scalar)
         }
-        return String(collapsed.prefix(max(1, maxLength))) + "…"
+
+        let result = String(collapsed)
+        guard !result.isEmpty else { return "Text" }
+        if result.count <= limit {
+            return result
+        }
+        return String(result.prefix(limit)) + "…"
     }
 
     // MARK: - Initializers

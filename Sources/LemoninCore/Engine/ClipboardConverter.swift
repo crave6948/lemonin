@@ -77,9 +77,9 @@ public final class ClipboardConverter: Sendable {
     }
 
     /// Returns the target formats available for current clipboard content.
-    public func availableTargets() -> [TargetFormat] {
-        let content = inspectContent()
-        switch content {
+    public func availableTargets(for content: ClipboardContent? = nil) -> [TargetFormat] {
+        let resolvedContent = content ?? inspectContent()
+        switch resolvedContent {
         case .fileURLs(let urls):
             guard !urls.isEmpty else { return [] }
             if urls.count == 1 {
@@ -106,9 +106,9 @@ public final class ClipboardConverter: Sendable {
     }
 
     /// Returns enabled text pipelines when the clipboard holds non-empty plain text.
-    public func availablePipelines() -> [ConversionPipeline] {
-        let content = inspectContent()
-        switch content {
+    public func availablePipelines(for content: ClipboardContent? = nil) -> [ConversionPipeline] {
+        let resolvedContent = content ?? inspectContent()
+        switch resolvedContent {
         case .plainText(let text):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
             return preferences.enabledPipelines(for: .text)

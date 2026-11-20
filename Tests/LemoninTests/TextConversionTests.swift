@@ -243,6 +243,12 @@ struct TextConversionTests {
         assert(imgRead.payload == nil && imgRead.hasRejectedContent == true, "Raw PNG + string must return (nil, true)")
 
         pboard.clearContents()
+        pboard.setData(Data([0xFF, 0xD8, 0xFF, 0xE0]), forType: NSPasteboard.PasteboardType("public.jpeg"))
+        pboard.setString("https://example.com/photo.jpg", forType: .string)
+        let jpegRead = DragSessionStateMachine.readDragPayload(from: pboard)
+        assert(jpegRead.payload == nil && jpegRead.hasRejectedContent == true, "Raw JPEG + string must return (nil, true)")
+
+        pboard.clearContents()
         pboard.setString("Selected paragraph", forType: .string)
         let textRead = DragSessionStateMachine.readDragPayload(from: pboard)
         assert(textRead.payload == .text("Selected paragraph") && textRead.hasRejectedContent == false)
@@ -364,6 +370,18 @@ struct TextConversionTests {
         staged.cleanup()
         assert(!FileManager.default.fileExists(atPath: staged.directoryURL.path), "cleanup() must remove staging directory")
 
+        // Prefix traversal sanitization
+        let traversalStaged = try TextStaging.stage("Safe content", prefix: "../../evil")
+        defer { traversalStaged.cleanup() }
+        assert(traversalStaged.fileURL.standardizedFileURL.deletingLastPathComponent() == traversalStaged.directoryURL.standardizedFileURL,
+               "Sanitized staged file must remain inside isolated staging directory")
+        assert(traversalStaged.fileURL.lastPathComponent.hasPrefix("evil_"))
+
+        let dotOnlyStaged = try TextStaging.stage("Fallback content", prefix: "../..")
+        defer { dotOnlyStaged.cleanup() }
+        assert(dotOnlyStaged.fileURL.standardizedFileURL.deletingLastPathComponent() == dotOnlyStaged.directoryURL.standardizedFileURL)
+        assert(dotOnlyStaged.fileURL.lastPathComponent.hasPrefix("Text_"))
+
         // Verify withStagedTextFile cleans up even when closure throws
         var capturedDir: URL?
         enum DummyError: Error { case boom }
@@ -416,7 +434,7 @@ struct TextConversionTests {
         }
         assert(pdfDoc.pageCount > 1, "Long Unicode text must paginate across multiple PDF pages, got \(pdfDoc.pageCount)")
 
-        // 3. UTF-16 LE BOM input support
+        // 3. UTF-16 LE BOM input support & non-zero Data slice decoding
         let utf16URL = tempDir.appendingPathComponent("utf16le.txt")
         var utf16Data = Data([0xFF, 0xFE])
         utf16Data.append("UTF-16 LE Greeting 🍋".data(using: .utf16LittleEndian)!)
@@ -424,6 +442,30 @@ struct TextConversionTests {
         let utf16Converted = try await engine.convert(from: utf16URL, to: .md, destinationFolder: outDir)
         let utf16Content = try String(contentsOf: utf16Converted, encoding: .utf8)
         assert(utf16Content == "UTF-16 LE Greeting 🍋")
+
+        let utf8Slice = Data([0x00]) + Data("Sliced UTF-8".utf8)
+        assert(TextConverter.decodeStrictText(from: utf8Slice.dropFirst(1)) == "Sliced UTF-8")
+        let utf8BomSlice = Data([0x00, 0x00]) + Data([0xEF, 0xBB, 0xBF]) + Data("BomSlice".utf8)
+        assert(TextConverter.decodeStrictText(from: utf8BomSlice.dropFirst(2)) == "BomSlice")
+        let utf16LeSlice = Data([0x00]) + utf16Data
+        assert(TextConverter.decodeStrictText(from: utf16LeSlice.dropFirst(1)) == "UTF-16 LE Greeting 🍋")
+
+        // 3a. Tiny PDF page frame where visibleLength == 0 must throw encodingFailed instead of looping/blank pages
+        let tinyOutDir = tempDir.appendingPathComponent("tiny_pdf_out")
+        try FileManager.default.createDirectory(at: tinyOutDir, withIntermediateDirectories: true)
+        let tinyConverter = TextConverter(
+            fontSize: 24.0,
+            lineSpacing: 4.0,
+            margin: 54.0,
+            pageSize: CGSize(width: 112.0, height: 112.0)
+        )
+        do {
+            _ = try await tinyConverter.convert(from: sourceTXT, to: .pdf, destinationFolder: tinyOutDir)
+            fatalError("Tiny page area with visibleLength == 0 must throw ConversionError.encodingFailed")
+        } catch ConversionError.encodingFailed(.pdf, _) {
+            let remaining = (try? FileManager.default.contentsOfDirectory(atPath: tinyOutDir.path)) ?? []
+            assert(remaining.isEmpty, "Failed PDF render must clean up output file: \(remaining)")
+        }
 
         // 3b. Task cancellation cleans up partial PDF output
         let cancelOutDir = tempDir.appendingPathComponent("cancel_pdf_out")
@@ -762,6 +804,181 @@ struct TextConversionTests {
         )
         let largeStdoutRes = try await engine.execute(pipeline: largeStdoutPipe, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
         assert((largeStdoutRes.producedText?.utf8.count ?? 0) > 20_000)
+
+        // 12. process.run() failure with invalid shellInterpreter cleans up DispatchGroup without crashing
+        let badShellPipeline = ConversionPipeline(
+            name: "Bad Shell",
+            steps: [.runCommand(config: CommandStepConfig(command: "echo {text}", outputMode: .stdoutText))],
+            shellInterpreter: "/nonexistent/lemonin_missing_shell"
+        )
+        do {
+            _ = try await engine.execute(pipeline: badShellPipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
+            fatalError("Invalid shellInterpreter must throw stepFailed")
+        } catch PipelineError.stepFailed {
+            // Expected
+        }
+
+        // 13. Exit code 15 without cancellation must fail and trigger onErrorCommand
+        let exit15Marker = tempDir.appendingPathComponent("exit15_onerror.txt")
+        let exit15Pipeline = ConversionPipeline(
+            name: "Exit 15 Non-Cancel",
+            steps: [.runCommand(config: CommandStepConfig(
+                command: "exit 15",
+                onErrorCommand: "touch \(shellEscape(exit15Marker.path))",
+                outputMode: .none
+            ))]
+        )
+        do {
+            _ = try await engine.execute(pipeline: exit15Pipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
+            fatalError("Exit code 15 without cancellation must throw stepFailed, not executionCancelled")
+        } catch PipelineError.stepFailed(_, _, let reason) {
+            assert(reason.contains("15"), "Expected exit code 15, got: \(reason)")
+            assert(FileManager.default.fileExists(atPath: exit15Marker.path), "onErrorCommand must trigger on exit 15")
+        }
+
+        // 14. Quote-embedded placeholder detection & runtime rejection
+        assert(findQuoteEmbeddedPlaceholder(in: "echo \"Summary: {text}\"") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "printf '{\"text\":\"{text}\"}'") == "{text}")
+        assert(findQuoteEmbeddedPlaceholder(in: "echo 'Failed {input}' >> error.log") == "{input}")
+        assert(findQuoteEmbeddedPlaceholder(in: "printf '%s' \"{text}\" {arguments}") == nil)
+
+        for unsafeCmd in ["echo \"Summary: {text}\"", "printf '{\"text\":\"{text}\"}'", "echo 'Failed {input}'"] {
+            let unsafePipeline = ConversionPipeline(
+                name: "Unsafe Quoted",
+                steps: [.runCommand(config: CommandStepConfig(command: unsafeCmd, outputMode: .stdoutText))]
+            )
+            do {
+                _ = try await engine.execute(pipeline: unsafePipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
+                fatalError("Quote-embedded placeholder must be rejected: \(unsafeCmd)")
+            } catch PipelineError.stepFailed(_, _, let reason) {
+                assert(reason.contains("cannot be embedded inside a quoted string"), "Unexpected reason: \(reason)")
+            }
+        }
+
+        // 15. Strict .stdoutText validation (reject invalid UTF-8, NUL bytes, and newline-only stdout)
+        for badStdoutCmd in ["printf '\\377\\376'", "printf 'a\\0b'", "printf '\\n'"] {
+            let badStdoutPipeline = ConversionPipeline(
+                name: "Bad Stdout",
+                steps: [.runCommand(config: CommandStepConfig(command: badStdoutCmd, outputMode: .stdoutText))]
+            )
+            do {
+                _ = try await engine.execute(pipeline: badStdoutPipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
+                fatalError("Invalid/empty stdout must fail for \(badStdoutCmd)")
+            } catch PipelineError.stepFailed {
+                // Expected
+            }
+        }
+
+        // 16. Direct & indirect .file directory checks
+        let existingDirOut = tempDir.appendingPathComponent("dir_output_target", isDirectory: true)
+        try FileManager.default.createDirectory(at: existingDirOut, withIntermediateDirectories: true)
+        let directDirPipeline = ConversionPipeline(
+            name: "Direct Dir Reject",
+            steps: [.runCommand(config: CommandStepConfig(
+                command: "true",
+                isDirectOutput: true,
+                expectedOutputPath: existingDirOut.path,
+                outputMode: .file
+            ))]
+        )
+        do {
+            _ = try await engine.execute(pipeline: directDirPipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
+            fatalError("Direct output pointing to a directory must fail")
+        } catch PipelineError.stepFailed(_, _, let reason) {
+            assert(reason.contains("directory"))
+        }
+
+        for invalidIndirect in [".", "/"] {
+            let invalidIndirectPipeline = ConversionPipeline(
+                name: "Indirect Invalid Name",
+                steps: [.runCommand(config: CommandStepConfig(
+                    command: "true",
+                    isDirectOutput: false,
+                    expectedOutputPath: invalidIndirect,
+                    outputMode: .file
+                ))]
+            )
+            do {
+                _ = try await engine.execute(pipeline: invalidIndirectPipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
+                fatalError("Indirect expectedOutputPath '\(invalidIndirect)' must fail")
+            } catch PipelineError.stepFailed {
+                // Expected
+            }
+        }
+
+        let mkdirIndirectPipeline = ConversionPipeline(
+            name: "Indirect Dir Reject",
+            steps: [.runCommand(config: CommandStepConfig(
+                command: "mkdir -p {output}",
+                isDirectOutput: false,
+                expectedOutputPath: "subdir_out",
+                outputMode: .file
+            ))]
+        )
+        do {
+            _ = try await engine.execute(pipeline: mkdirIndirectPipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
+            fatalError("Indirect output that creates a directory instead of a file must fail")
+        } catch PipelineError.stepFailed(_, _, let reason) {
+            assert(reason.contains("directory"))
+        }
+
+        // 17. $LEMONIN_TEXT hygiene, explicit >128 KB rejection, UTF-16 BOM decoding & ephemeral {dir} fallback
+        setenv("LEMONIN_TEXT", "stale_parent_secret", 1)
+        assert(makeEnvironmentWithInjectedPath()["LEMONIN_TEXT"] == nil, "makeEnvironmentWithInjectedPath must scrub inherited LEMONIN_TEXT")
+        unsetenv("LEMONIN_TEXT")
+
+        let envOnlyPipeline = ConversionPipeline(
+            name: "Explicit Env Only",
+            steps: [.runCommand(config: CommandStepConfig(command: "printf '%s' \"$LEMONIN_TEXT\"", outputMode: .stdoutText))]
+        )
+        do {
+            _ = try await engine.execute(pipeline: envOnlyPipeline, sourceURL: bigFile, destinationFolder: persistentOut)
+            fatalError("Explicit $LEMONIN_TEXT on > 128 KB file must fail")
+        } catch PipelineError.stepFailed(_, _, let reason) {
+            assert(reason.contains("128 KB"))
+        }
+
+        let utf16BOMFile = tempDir.appendingPathComponent("env_utf16.txt")
+        var utf16BOMData = Data([0xFF, 0xFE])
+        utf16BOMData.append("EnvUTF16".data(using: .utf16LittleEndian)!)
+        try utf16BOMData.write(to: utf16BOMFile)
+        let utf16EnvRes = try await engine.execute(pipeline: envOnlyPipeline, sourceURL: utf16BOMFile, destinationFolder: persistentOut)
+        assert(utf16EnvRes.producedText == "EnvUTF16", "LEMONIN_TEXT must decode BOM-tagged UTF-16 consistently")
+
+        let ephemeralFallbackPipe = ConversionPipeline(
+            name: "Ephemeral Dir Fallback",
+            steps: [.runCommand(config: CommandStepConfig(command: "printf '%s' {dir}", outputMode: .stdoutText))]
+        )
+        let fallbackRes = try await engine.execute(
+            pipeline: ephemeralFallbackPipe,
+            sourceURL: stagedShort.fileURL,
+            destinationFolder: nil,
+            isSourcePersistent: false
+        )
+        assert(fallbackRes.producedText == AppPreferences.shared.configuredOutputFolderURL.path,
+               "Ephemeral source with nil destinationFolder must not fall back to staging directory")
+
+        // 18. Strict Codable decoding rejects invalid outputMode enum values
+        let invalidOutputModeJSON = """
+        {
+            "id": "bad-mode",
+            "name": "Bad Mode",
+            "supportedSources": ["text"],
+            "steps": [
+                {
+                    "type": "runCommand",
+                    "command": "cat {input}",
+                    "outputMode": "invalid_mode"
+                }
+            ]
+        }
+        """.data(using: .utf8)!
+        do {
+            _ = try JSONDecoder().decode(ConversionPipeline.self, from: invalidOutputModeJSON)
+            fatalError("Invalid CommandOutputMode value must throw DecodingError")
+        } catch is DecodingError {
+            // Expected
+        }
     }
 
     // MARK: - 8. ClipboardConverter Text & Pipelines
@@ -841,6 +1058,37 @@ struct TextConversionTests {
         assert(PipelineBuilderHelper.validateCommandTemplate("cat {text}").isValid)
         assert(PipelineBuilderHelper.validateCommandTemplate("echo \"$LEMONIN_TEXT\"").isValid)
         assert(!PipelineBuilderHelper.validateCommandTemplate("echo hello").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo \"Summary: {text}\"").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("printf '{\"text\":\"{text}\"}'").isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate("echo 'Failed {input}'").isValid)
+
+        let pdfClipboardSteps = PipelineBuilderHelper.normalizeSimpleModeSteps([
+            .convert(target: .pdf, saveOutput: true),
+            .action(.copyToClipboard)
+        ])
+        if case .convert(_, let pdfSaved) = pdfClipboardSteps[0].kind {
+            assert(pdfSaved == true, "PDF target does not support ephemeral clipboard copy and must remain saved")
+        } else {
+            fatalError("Expected .convert step")
+        }
+
+        let txtClipboardSteps = PipelineBuilderHelper.normalizeSimpleModeSteps([
+            .convert(target: .txt, saveOutput: true),
+            .action(.copyToClipboard)
+        ])
+        if case .convert(_, let txtSaved) = txtClipboardSteps[0].kind {
+            assert(txtSaved == false, "Text target supports ephemeral clipboard copy and normalizes to saveOutput == false")
+        } else {
+            fatalError("Expected .convert step")
+        }
+
+        let afterStdoutCopy = PipelineBuilderHelper.compatibleNextSteps(
+            for: [stdoutStep, .action(.copyToClipboard)],
+            sourceCategories: [.text]
+        )
+        assert(afterStdoutCopy.allowedFormats.isEmpty)
+        assert(afterStdoutCopy.allowedActions.isEmpty, "Disk actions must not be offered after [.stdoutText, .copyToClipboard]")
+        assert(afterStdoutCopy.canAddCommand == false)
 
         assert(PipelineBuilderHelper.generateResultSummary(for: [stdoutStep]) == "Runs command and copies stdout text to clipboard.")
         assert(PipelineBuilderHelper.generateResultSummary(for: [noneStep]) == "Runs command with no output.")

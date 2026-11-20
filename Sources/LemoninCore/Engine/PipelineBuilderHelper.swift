@@ -90,7 +90,8 @@ public struct PipelineBuilderHelper: Sendable {
         for (idx, step) in steps.enumerated() {
             if case .convert(let target, _) = step.kind {
                 if idx == lastConvertIdx {
-                    let shouldSave = !isClipboardOnlyEnding
+                    let supportsEphemeralClipboard = (target.correspondingSourceCategory == .image || target.correspondingSourceCategory == .text)
+                    let shouldSave = !(isClipboardOnlyEnding && supportsEphemeralClipboard)
                     normalized.append(PipelineStep.convert(target: target, saveOutput: shouldSave, id: step.id))
                 } else {
                     normalized.append(PipelineStep.convert(target: target, saveOutput: false, id: step.id))
@@ -161,10 +162,27 @@ public struct PipelineBuilderHelper: Sendable {
 
         switch lastStep.kind {
         case .action:
-            // After an action step, only further remaining actions can be chained
+            // After an action step, only further remaining actions compatible with the artifact state can be chained
+            let lastNonActionStep = currentSteps.last {
+                if case .action = $0.kind { return false }
+                return true
+            }
+            let filteredActions: [PipelineAction]
+            if case .runCommand(let config) = lastNonActionStep?.kind {
+                switch config.outputMode {
+                case .stdoutText:
+                    filteredActions = remainingActions.filter { $0 == .copyToClipboard }
+                case .none:
+                    filteredActions = []
+                case .file:
+                    filteredActions = remainingActions
+                }
+            } else {
+                filteredActions = remainingActions
+            }
             return CompatibleNextOptions(
                 allowedFormats: [],
-                allowedActions: remainingActions,
+                allowedActions: filteredActions,
                 canAddCommand: false,
                 isTerminalActionOnly: true
             )
@@ -305,6 +323,13 @@ public struct PipelineBuilderHelper: Sendable {
                 isValid: false,
                 isMissingInput: true,
                 warningMessage: "Missing {input}: add {input}, {text}, or $LEMONIN_TEXT so Lemonin knows where to pass the dragged file or text."
+            )
+        }
+        if let embedded = findQuoteEmbeddedPlaceholder(in: trimmed) {
+            return CommandValidationResult(
+                isValid: false,
+                isMissingInput: false,
+                warningMessage: "Unsafe quoted \(embedded): use \(embedded) as a standalone unquoted token, or use \"$LEMONIN_TEXT\" inside quoted strings."
             )
         }
         return CommandValidationResult(

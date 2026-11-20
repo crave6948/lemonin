@@ -349,67 +349,72 @@ public struct SimplePipelineBuilderView: View {
                     for: viewModel.steps,
                     sourceCategories: Array(viewModel.selectedCategories)
                 )
+                let hasNextOptions = !nextOptions.allowedFormats.isEmpty
+                    || !nextOptions.allowedActions.isEmpty
+                    || nextOptions.canAddCommand
 
-                if !viewModel.steps.isEmpty {
+                if viewModel.steps.isEmpty || hasNextOptions {
+                    if !viewModel.steps.isEmpty {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                        }
+                    }
+
                     HStack {
-                        Spacer()
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.secondary)
-                        Spacer()
-                    }
-                }
-
-                HStack {
-                    Menu {
-                        if !nextOptions.allowedFormats.isEmpty {
-                            Section("Convert To Format") {
-                                ForEach(nextOptions.allowedFormats) { fmt in
-                                    Button {
-                                        viewModel.addStep(.convert(target: fmt, saveOutput: true))
-                                    } label: {
-                                        Label(fmt.displayName, systemImage: fmt.systemImageName)
+                        Menu {
+                            if !nextOptions.allowedFormats.isEmpty {
+                                Section("Convert To Format") {
+                                    ForEach(nextOptions.allowedFormats) { fmt in
+                                        Button {
+                                            viewModel.addStep(.convert(target: fmt, saveOutput: true))
+                                        } label: {
+                                            Label(fmt.displayName, systemImage: fmt.systemImageName)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        if !nextOptions.allowedActions.isEmpty {
-                            Section("Actions") {
-                                ForEach(nextOptions.allowedActions) { action in
-                                    Button {
-                                        viewModel.addStep(.action(action))
-                                    } label: {
-                                        Label(action.displayName, systemImage: action.systemImageName)
+                            if !nextOptions.allowedActions.isEmpty {
+                                Section("Actions") {
+                                    ForEach(nextOptions.allowedActions) { action in
+                                        Button {
+                                            viewModel.addStep(.action(action))
+                                        } label: {
+                                            Label(action.displayName, systemImage: action.systemImageName)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        if nextOptions.canAddCommand {
-                            Section("Custom Command") {
-                                Button {
-                                    viewModel.showingSimpleCommandSheet = true
-                                } label: {
-                                    Label("Run Custom Command...", systemImage: "terminal")
+                            if nextOptions.canAddCommand {
+                                Section("Custom Command") {
+                                    Button {
+                                        viewModel.showingSimpleCommandSheet = true
+                                    } label: {
+                                        Label("Run Custom Command...", systemImage: "terminal")
+                                    }
                                 }
                             }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus.circle.fill")
+                                Text(viewModel.steps.isEmpty ? "Add First Step..." : "Then what next?...")
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.accentColor.opacity(0.1))
+                            .foregroundColor(.accentColor)
+                            .cornerRadius(8)
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus.circle.fill")
-                            Text(viewModel.steps.isEmpty ? "Add First Step..." : "Then what next?...")
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.accentColor.opacity(0.1))
-                        .foregroundColor(.accentColor)
-                        .cornerRadius(8)
-                    }
-                    .menuStyle(.borderlessButton)
+                        .menuStyle(.borderlessButton)
 
-                    Spacer()
+                        Spacer()
+                    }
                 }
             }
 
@@ -743,12 +748,12 @@ public struct SimpleCommandStepSheet: View {
                     }
 
                     // Quick Insert Chips
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text("Insert:")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Insert:")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
 
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 6)], alignment: .leading, spacing: 6) {
                             Button("+ Input ({input})") {
                                 if !viewModel.command.contains("{input}") {
                                     viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{input}"
@@ -760,6 +765,14 @@ public struct SimpleCommandStepSheet: View {
                             Button("+ Text ({text})") {
                                 if !viewModel.command.contains("{text}") {
                                     viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{text}"
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("+ $LEMONIN_TEXT") {
+                                if !viewModel.command.contains("$LEMONIN_TEXT") {
+                                    viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "\"$LEMONIN_TEXT\""
                                 }
                             }
                             .buttonStyle(.bordered)
@@ -783,11 +796,14 @@ public struct SimpleCommandStepSheet: View {
 
                     // Live Validation Warning Banner
                     let validation = PipelineBuilderHelper.validateCommandTemplate(viewModel.command)
-                    if validation.isMissingInput {
+                    let hasNonEmptyCommand = !viewModel.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if !validation.isValid,
+                       hasNonEmptyCommand,
+                       let warning = validation.warningMessage {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundColor(.orange)
-                            Text(validation.warningMessage ?? "Missing {input}")
+                            Text(warning)
                                 .font(.caption)
                                 .foregroundColor(.orange)
                         }
@@ -864,9 +880,16 @@ public final class CommandStepBuilderViewModel: ObservableObject {
 
     public init() {}
 
+    public var embeddedQuotedPlaceholder: String? {
+        findQuoteEmbeddedPlaceholder(in: command)
+            ?? findQuoteEmbeddedPlaceholder(in: customArguments)
+            ?? findQuoteEmbeddedPlaceholder(in: onErrorCommand)
+    }
+
     public var isValid: Bool {
         let trimmedCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedCmd.isEmpty else { return false }
+        guard embeddedQuotedPlaceholder == nil else { return false }
         if outputMode == .file && isDirectOutput {
             let trimmedExpected = expectedOutputPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedExpected.isEmpty else { return false }
@@ -881,7 +904,7 @@ public struct CommandStepBuilderSheet: View {
     public let onSave: (CommandStepConfig) -> Void
     @ObservedObject public var viewModel: CommandStepBuilderViewModel
 
-    private let placeholders = ["{input}", "{text}", "{output}", "{filename}", "{ext}", "{dir}", "{arguments}"]
+    private let placeholders = ["{input}", "{text}", "$LEMONIN_TEXT", "{output}", "{filename}", "{ext}", "{dir}", "{arguments}"]
 
     public init(
         viewModel: CommandStepBuilderViewModel? = nil,
@@ -937,7 +960,7 @@ public struct CommandStepBuilderSheet: View {
                             }
                         }
 
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 6)], alignment: .leading, spacing: 6) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 6)], alignment: .leading, spacing: 6) {
                             ForEach(placeholders, id: \.self) { chip in
                                 Button(action: {
                                     NSPasteboard.general.clearContents()
@@ -1036,9 +1059,23 @@ public struct CommandStepBuilderSheet: View {
                         Text("On Error Command (optional, triggered if exitCode != 0):")
                             .font(.caption)
                             .foregroundColor(.secondary)
-                        TextField("e.g. echo 'Failed {input}' >> error.log", text: $viewModel.onErrorCommand)
+                        TextField("e.g. printf 'Failed: %s\\n' {input} >> error.log", text: $viewModel.onErrorCommand)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12, design: .monospaced))
+                    }
+
+                    if let embedded = viewModel.embeddedQuotedPlaceholder {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                            Text("Unsafe quoted \(embedded): use \(embedded) standalone without surrounding quotes, or use \"$LEMONIN_TEXT\" inside quoted strings.")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.12))
+                        .cornerRadius(6)
                     }
                 }
                 .padding(20)

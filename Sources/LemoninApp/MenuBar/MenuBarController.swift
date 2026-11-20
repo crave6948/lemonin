@@ -121,8 +121,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         // 3. Convert from Clipboard Submenu
         let clipboardItem = NSMenuItem(title: "Convert from Clipboard", action: nil, keyEquivalent: "")
-        let clipboardTargets = clipboardConverter.availableTargets()
-        let clipboardPipelines = clipboardConverter.availablePipelines()
+        let clipboardContent = clipboardConverter.inspectContent()
+        let clipboardTargets = clipboardConverter.availableTargets(for: clipboardContent)
+        let clipboardPipelines = clipboardConverter.availablePipelines(for: clipboardContent)
         if clipboardTargets.isEmpty && clipboardPipelines.isEmpty {
             clipboardItem.isEnabled = false
             let emptyItem = NSMenuItem(title: "No Convertible Content", action: nil, keyEquivalent: "")

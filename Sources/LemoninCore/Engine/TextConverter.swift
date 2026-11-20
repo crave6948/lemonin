@@ -33,8 +33,8 @@ public struct TextConverter: FormatConverter {
         guard !data.isEmpty else { return nil }
 
         // Check UTF-16 BE BOM (FE FF) or UTF-16 LE BOM (FF FE)
-        if data.count >= 2 && data[0] == 0xFE && data[1] == 0xFF {
-            let payload = data.dropFirst(2)
+        if data.starts(with: [0xFE, 0xFF]) {
+            let payload = Data(data.dropFirst(2))
             guard !payload.isEmpty, payload.count % 2 == 0,
                   let decoded = String(data: payload, encoding: .utf16BigEndian),
                   !decoded.isEmpty,
@@ -44,8 +44,8 @@ public struct TextConverter: FormatConverter {
             return decoded
         }
 
-        if data.count >= 2 && data[0] == 0xFF && data[1] == 0xFE {
-            let payload = data.dropFirst(2)
+        if data.starts(with: [0xFF, 0xFE]) {
+            let payload = Data(data.dropFirst(2))
             guard !payload.isEmpty, payload.count % 2 == 0,
                   let decoded = String(data: payload, encoding: .utf16LittleEndian),
                   !decoded.isEmpty,
@@ -60,10 +60,10 @@ public struct TextConverter: FormatConverter {
 
         // Strip optional UTF-8 BOM (EF BB BF)
         let utf8Data: Data
-        if data.count >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
             utf8Data = Data(data.dropFirst(3))
         } else {
-            utf8Data = data
+            utf8Data = Data(data)
         }
 
         guard !utf8Data.isEmpty,
@@ -224,8 +224,10 @@ public struct TextConverter: FormatConverter {
                     visibleLength = visibleRange.length
                 }
 
-                // Prevent infinite loop if a single glyph/line overflows frame bounds
-                currentOffset += max(1, visibleLength)
+                guard visibleLength > 0 else {
+                    throw ConversionError.encodingFailed(.pdf, reason: "Page text area is too small to fit a single character.")
+                }
+                currentOffset += visibleLength
             }
 
             pdfContext.closePDF()

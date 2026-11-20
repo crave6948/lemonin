@@ -99,7 +99,7 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
         self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
         self.command = try container.decode(String.self, forKey: .command)
         self.customArguments = (try? container.decodeIfPresent(String.self, forKey: .customArguments)) ?? ""
-        let decodedMode = (try? container.decodeIfPresent(CommandOutputMode.self, forKey: .outputMode)) ?? .file
+        let decodedMode = try container.decodeIfPresent(CommandOutputMode.self, forKey: .outputMode) ?? .file
         self.outputMode = decodedMode
         let decodedDirect = (try? container.decodeIfPresent(Bool.self, forKey: .isDirectOutput)) ?? false
         self.isDirectOutput = (decodedMode == .file) ? decodedDirect : false
@@ -233,7 +233,7 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
                 let expectedPath = try? container.decodeIfPresent(String.self, forKey: .expectedOutputPath)
                 let workDir = try? container.decodeIfPresent(String.self, forKey: .workingDirectory)
                 let onErr = try? container.decodeIfPresent(String.self, forKey: .onErrorCommand)
-                let outputMode = (try? container.decodeIfPresent(CommandOutputMode.self, forKey: .outputMode)) ?? .file
+                let outputMode = try container.decodeIfPresent(CommandOutputMode.self, forKey: .outputMode) ?? .file
                 let config = CommandStepConfig(
                     id: UUID(),
                     command: command,
@@ -389,7 +389,7 @@ public struct ConversionPipeline: Codable, Sendable, Identifiable, Equatable {
         icon = (try? container.decodeIfPresent(String.self, forKey: .icon)) ?? "arrow.triangle.branch"
         description = (try? container.decodeIfPresent(String.self, forKey: .description)) ?? ""
         supportedSources = (try? container.decodeIfPresent([SourceCategory].self, forKey: .supportedSources)) ?? SourceCategory.allCases
-        steps = (try? container.decodeIfPresent([PipelineStep].self, forKey: .steps)) ?? []
+        steps = try container.decodeIfPresent([PipelineStep].self, forKey: .steps) ?? []
         isEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? true
         shellInterpreter = (try? container.decodeIfPresent(String.self, forKey: .shellInterpreter)) ?? "/bin/zsh"
     }

@@ -41,9 +41,20 @@ public enum TextStaging {
         formatter.dateFormat = "yyyy-MM-dd_HHmmss"
         let dateStr = formatter.string(from: Date())
 
-        let sanitizedPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowedScalars = prefix.unicodeScalars.filter { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39) ||
+            (scalar.value >= 0x41 && scalar.value <= 0x5A) ||
+            (scalar.value >= 0x61 && scalar.value <= 0x7A) ||
+            scalar == "_" || scalar == "-"
+        }
+        let sanitizedPrefix = String(String.UnicodeScalarView(allowedScalars))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_-"))
         let effectivePrefix = sanitizedPrefix.isEmpty ? "Text" : sanitizedPrefix
         let fileURL = directoryURL.appendingPathComponent("\(effectivePrefix)_\(dateStr).txt")
+        guard fileURL.standardizedFileURL.deletingLastPathComponent() == directoryURL.standardizedFileURL else {
+            try? fileManager.removeItem(at: directoryURL)
+            throw ConversionError.fileWriteFailed(fileURL, reason: "Invalid staging file prefix.")
+        }
 
         let data = Data(text.utf8)
         let created = fileManager.createFile(

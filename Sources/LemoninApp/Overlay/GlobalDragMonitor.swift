@@ -204,31 +204,7 @@ public final class GlobalDragMonitor {
 
         lastChangeCount = currentChangeCount
 
-        let localFileURLs = (pboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL]) ?? []
-
-        let hasRawImageData: Bool
-        let plainText: String?
-        if !localFileURLs.isEmpty {
-            hasRawImageData = false
-            plainText = nil
-        } else {
-            let types = Set(pboard.types ?? [])
-            hasRawImageData = types.contains(.png) || types.contains(.tiff)
-            plainText = hasRawImageData ? nil : pboard.string(forType: .string)
-        }
-
-        let evaluated = DragSessionStateMachine.evaluateDragPayloadCandidate(
-            localFileURLs: localFileURLs,
-            hasRawImageData: hasRawImageData,
-            plainText: plainText,
-            frontmostBundleIdentifier: frontmostBundleID,
-            currentChangeCount: currentChangeCount,
-            baselineChangeCount: baselineChangeCount,
-            allowedBundleIdentifiers: allowedBundleIDs
-        )
+        let (evaluated, _) = DragSessionStateMachine.readDragPayload(from: pboard)
 
         cachedPayload = evaluated
         return cachedPayload

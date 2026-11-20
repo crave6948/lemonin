@@ -81,7 +81,14 @@ public struct PipelineEngine: Sendable {
         }
 
         // Calculate explicit persistent destination folder to prevent data loss
-        let persistentFolder = destinationFolder ?? sourceURL.deletingLastPathComponent()
+        let persistentFolder: URL
+        if let destinationFolder {
+            persistentFolder = destinationFolder
+        } else if isSourcePersistent {
+            persistentFolder = sourceURL.deletingLastPathComponent()
+        } else {
+            persistentFolder = await MainActor.run { AppPreferences.shared.configuredOutputFolderURL }
+        }
 
         // Isolated temporary directory for this specific pipeline run
         let sessionID = UUID().uuidString
@@ -178,7 +185,7 @@ public struct PipelineEngine: Sendable {
                 }
 
             case .runCommand(let config):
-                let artifactTokens = ["{input}", "{text}", "{filename}", "{ext}"]
+                let artifactTokens = ["{input}", "{text}", "{filename}", "{ext}", "$LEMONIN_TEXT", "${LEMONIN_TEXT}"]
                 let templatesToInspect = [
                     config.command,
                     config.customArguments,
@@ -194,6 +201,16 @@ public struct PipelineEngine: Sendable {
                     )
                 }
 
+                for templateToCheck in [config.command, config.customArguments, config.onErrorCommand ?? ""] {
+                    if let embedded = findQuoteEmbeddedPlaceholder(in: templateToCheck) {
+                        throw PipelineError.stepFailed(
+                            stepIndex: index,
+                            stepDescription: step.displayName,
+                            underlyingReason: "Placeholder \(embedded) cannot be embedded inside a quoted string; use standalone \(embedded) or \"$LEMONIN_TEXT\"."
+                        )
+                    }
+                }
+
                 var env = makeEnvironmentWithInjectedPath()
                 let shell = pipeline.shellInterpreter.isEmpty ? "/bin/zsh" : pipeline.shellInterpreter
 
@@ -204,9 +221,12 @@ public struct PipelineEngine: Sendable {
                 let usesTextPlaceholder = config.command.contains("{text}")
                     || config.customArguments.contains("{text}")
                     || (config.onErrorCommand?.contains("{text}") ?? false)
+                let usesLemoninTextEnv = [config.command, config.customArguments, config.onErrorCommand ?? ""].contains { tmpl in
+                    tmpl.contains("$LEMONIN_TEXT") || tmpl.contains("${LEMONIN_TEXT}")
+                }
 
                 var resolvedText: String? = nil
-                if usesTextPlaceholder {
+                if usesTextPlaceholder || usesLemoninTextEnv {
                     guard hasActiveArtifact else {
                         throw PipelineError.stepFailed(
                             stepIndex: index,
@@ -219,7 +239,9 @@ public struct PipelineEngine: Sendable {
                         stepIndex: index,
                         stepDescription: step.displayName
                     )
-                    resolvedText = loadedText
+                    if usesTextPlaceholder {
+                        resolvedText = loadedText
+                    }
                     env["LEMONIN_TEXT"] = loadedText
                 } else if hasActiveArtifact && SourceCategory.from(url: currentURL) == .text {
                     if let optionalText = try? loadOptionalEnvText(from: currentURL) {
@@ -285,11 +307,15 @@ public struct PipelineEngine: Sendable {
                         )
                         _ = procResult
 
-                        guard FileManager.default.fileExists(atPath: expectedFileURL.path) else {
+                        var isDirectDir: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: expectedFileURL.path, isDirectory: &isDirectDir),
+                              !isDirectDir.boolValue else {
                             throw PipelineError.stepFailed(
                                 stepIndex: index,
                                 stepDescription: step.displayName,
-                                underlyingReason: "Expected output file not found on disk at: \(expectedFileURL.path)"
+                                underlyingReason: isDirectDir.boolValue
+                                    ? "Expected output path is a directory, not a file: \(expectedFileURL.path)"
+                                    : "Expected output file not found on disk at: \(expectedFileURL.path)"
                             )
                         }
 
@@ -306,8 +332,18 @@ public struct PipelineEngine: Sendable {
                                 currentURL: currentURL,
                                 outputURL: currentURL,
                                 directoryURL: effectiveDirURL
-                            )
-                            resolvedIndirectLastComponent = (resolvedExp as NSString).lastPathComponent
+                            ).trimmingCharacters(in: .whitespacesAndNewlines)
+                            let candidateComponent = (resolvedExp as NSString).lastPathComponent
+                            let invalidNames: Set<String> = ["", ".", "..", "/"]
+                            guard !invalidNames.contains(resolvedExp),
+                                  !invalidNames.contains(candidateComponent) else {
+                                throw PipelineError.stepFailed(
+                                    stepIndex: index,
+                                    stepDescription: step.displayName,
+                                    underlyingReason: "Invalid expectedOutputPath for indirect output: '\(exp)'"
+                                )
+                            }
+                            resolvedIndirectLastComponent = candidateComponent
                         } else {
                             let baseName = currentURL.deletingPathExtension().lastPathComponent
                             let ext = currentURL.pathExtension
@@ -318,6 +354,13 @@ public struct PipelineEngine: Sendable {
                             }
                         }
                         let tempOutputURL = tempDir.appendingPathComponent(resolvedIndirectLastComponent)
+                        guard tempOutputURL.standardizedFileURL.deletingLastPathComponent() == tempDir.standardizedFileURL else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Invalid indirect output path escapes temporary directory."
+                            )
+                        }
 
                         let workDirURL = resolveWorkingDirectory(
                             config.workingDirectory,
@@ -351,11 +394,15 @@ public struct PipelineEngine: Sendable {
                             stepDescription: step.displayName
                         )
 
-                        guard FileManager.default.fileExists(atPath: tempOutputURL.path) else {
+                        var isIndirectDir: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: tempOutputURL.path, isDirectory: &isIndirectDir),
+                              !isIndirectDir.boolValue else {
                             throw PipelineError.stepFailed(
                                 stepIndex: index,
                                 stepDescription: step.displayName,
-                                underlyingReason: "Generated output file not found in temp directory: \(tempOutputURL.path)"
+                                underlyingReason: isIndirectDir.boolValue
+                                    ? "Generated output path is a directory, not a file: \(tempOutputURL.path)"
+                                    : "Generated output file not found in temp directory: \(tempOutputURL.path)"
                             )
                         }
 
@@ -421,7 +468,33 @@ public struct PipelineEngine: Sendable {
                         )
                     }
 
-                    guard !procResult.standardOutput.isEmpty else {
+                    let rawStdout = procResult.standardOutputData
+                    guard !rawStdout.isEmpty else {
+                        throw PipelineError.stepFailed(
+                            stepIndex: index,
+                            stepDescription: step.displayName,
+                            underlyingReason: "Command produced empty stdout."
+                        )
+                    }
+
+                    guard !rawStdout.contains(0x00) else {
+                        throw PipelineError.stepFailed(
+                            stepIndex: index,
+                            stepDescription: step.displayName,
+                            underlyingReason: "Command stdout contains binary NUL bytes and cannot be captured as text."
+                        )
+                    }
+
+                    guard let decodedStdout = String(data: rawStdout, encoding: .utf8) else {
+                        throw PipelineError.stepFailed(
+                            stepIndex: index,
+                            stepDescription: step.displayName,
+                            underlyingReason: "Command stdout is not valid UTF-8 text."
+                        )
+                    }
+
+                    let normalized = Self.stripSingleTrailingNewline(decodedStdout)
+                    guard !normalized.isEmpty else {
                         throw PipelineError.stepFailed(
                             stepIndex: index,
                             stepDescription: step.displayName,
@@ -432,7 +505,7 @@ public struct PipelineEngine: Sendable {
                     let stdoutFileURL = tempDir.appendingPathComponent("stdout_\(index).txt")
                     let created = FileManager.default.createFile(
                         atPath: stdoutFileURL.path,
-                        contents: Data(procResult.standardOutput.utf8),
+                        contents: Data(decodedStdout.utf8),
                         attributes: [.posixPermissions: 0o600]
                     )
                     guard created else {
@@ -448,11 +521,10 @@ public struct PipelineEngine: Sendable {
                     temporaryFiles.append(stdoutFileURL)
                     isCurrentPersistent = false
                     hasActiveArtifact = true
-                    producedText = procResult.standardOutput
+                    producedText = decodedStdout
 
                     // Terminal convenience: auto-copy stdout when this is the final step
                     if index == pipeline.steps.count - 1 {
-                        let normalized = Self.stripSingleTrailingNewline(procResult.standardOutput)
                         do {
                             try await activeClipboard.copy(text: normalized)
                         } catch let pError as PipelineError {
@@ -570,7 +642,12 @@ public struct PipelineEngine: Sendable {
             )
         }
 
-        guard !data.contains(0x00) else {
+        if data.isEmpty {
+            return ""
+        }
+
+        let isUTF16BOM = data.starts(with: [0xFE, 0xFF]) || data.starts(with: [0xFF, 0xFE])
+        if !isUTF16BOM && data.contains(0x00) {
             throw PipelineError.stepFailed(
                 stepIndex: stepIndex,
                 stepDescription: stepDescription,
@@ -578,11 +655,11 @@ public struct PipelineEngine: Sendable {
             )
         }
 
-        guard let text = String(data: data, encoding: .utf8) else {
+        guard let text = TextConverter.decodeStrictText(from: data) else {
             throw PipelineError.stepFailed(
                 stepIndex: stepIndex,
                 stepDescription: stepDescription,
-                underlyingReason: "Input is not valid UTF-8 text for {text}."
+                underlyingReason: "Input is not valid UTF-8/UTF-16 text (or contains NUL bytes) for {text}."
             )
         }
         return text
@@ -595,10 +672,10 @@ public struct PipelineEngine: Sendable {
             return nil
         }
         let data = try Data(contentsOf: url)
-        guard data.count <= Self.maxCommandTextBytes, !data.contains(0x00) else {
+        guard data.count <= Self.maxCommandTextBytes else {
             return nil
         }
-        return String(data: data, encoding: .utf8)
+        return TextConverter.decodeStrictText(from: data)
     }
 
     private func executeShellCommandStep(
@@ -754,6 +831,89 @@ extension ConversionEngine {
 
 // MARK: - Shell Process & Placeholder Utilities
 
+/// Returns the first shell-escaped placeholder embedded inside a larger single- or double-quoted string, if any.
+public func findQuoteEmbeddedPlaceholder(in template: String) -> String? {
+    let placeholders = ["{input}", "{output}", "{filename}", "{ext}", "{dir}", "{text}"]
+    enum QuoteState {
+        case unquoted
+        case singleQuoted
+        case doubleQuoted
+    }
+
+    var state: QuoteState = .unquoted
+    var index = template.startIndex
+
+    while index < template.endIndex {
+        let ch = template[index]
+        switch state {
+        case .unquoted:
+            if ch == "\\" {
+                let next = template.index(after: index)
+                index = next < template.endIndex ? template.index(after: next) : next
+                continue
+            }
+            if ch == "'" {
+                var matchedExact = false
+                for p in placeholders where template[index...].hasPrefix("'\(p)'") {
+                    index = template.index(index, offsetBy: p.count + 2)
+                    matchedExact = true
+                    break
+                }
+                if matchedExact { continue }
+                state = .singleQuoted
+                index = template.index(after: index)
+                continue
+            }
+            if ch == "\"" {
+                var matchedExact = false
+                for p in placeholders where template[index...].hasPrefix("\"\(p)\"") {
+                    index = template.index(index, offsetBy: p.count + 2)
+                    matchedExact = true
+                    break
+                }
+                if matchedExact { continue }
+                state = .doubleQuoted
+                index = template.index(after: index)
+                continue
+            }
+            index = template.index(after: index)
+
+        case .singleQuoted:
+            if ch == "'" {
+                state = .unquoted
+                index = template.index(after: index)
+                continue
+            }
+            if ch == "{" {
+                for p in placeholders where template[index...].hasPrefix(p) {
+                    return p
+                }
+            }
+            index = template.index(after: index)
+
+        case .doubleQuoted:
+            if ch == "\\" {
+                let next = template.index(after: index)
+                index = next < template.endIndex ? template.index(after: next) : next
+                continue
+            }
+            if ch == "\"" {
+                state = .unquoted
+                index = template.index(after: index)
+                continue
+            }
+            if ch == "{" {
+                for p in placeholders where template[index...].hasPrefix(p) {
+                    return p
+                }
+            }
+            index = template.index(after: index)
+        }
+    }
+
+    return nil
+}
+
 /// Safely escapes a string for use as a single POSIX shell argument.
 public func shellEscape(_ string: String) -> String {
     guard !string.isEmpty else { return "''" }
@@ -864,6 +1024,7 @@ public func resolvePathPlaceholders(
 /// Generates an environment dictionary with common PATH directories auto-injected.
 public func makeEnvironmentWithInjectedPath() -> [String: String] {
     var env = ProcessInfo.processInfo.environment
+    env.removeValue(forKey: "LEMONIN_TEXT")
     let homeDir = FileManager.default.homeDirectoryForCurrentUser.path
     let cargoBin = "\(homeDir)/.cargo/bin"
 
@@ -900,6 +1061,7 @@ public func makeEnvironmentWithInjectedPath() -> [String: String] {
 public struct ShellProcessResult: Sendable, Equatable {
     public let exitCode: Int32
     public let standardOutput: String
+    public let standardOutputData: Data
     public let standardError: String
     public let stdoutExceededLimit: Bool
 
@@ -911,6 +1073,20 @@ public struct ShellProcessResult: Sendable, Equatable {
     ) {
         self.exitCode = exitCode
         self.standardOutput = standardOutput
+        self.standardOutputData = Data(standardOutput.utf8)
+        self.standardError = standardError
+        self.stdoutExceededLimit = stdoutExceededLimit
+    }
+
+    public init(
+        exitCode: Int32,
+        standardOutputData: Data,
+        standardError: String,
+        stdoutExceededLimit: Bool = false
+    ) {
+        self.exitCode = exitCode
+        self.standardOutputData = standardOutputData
+        self.standardOutput = String(decoding: standardOutputData, as: UTF8.self)
         self.standardError = standardError
         self.stdoutExceededLimit = stdoutExceededLimit
     }
@@ -949,6 +1125,12 @@ final class ProcessBuffer: @unchecked Sendable {
         defer { lock.unlock() }
         return (String(decoding: data, as: UTF8.self), didExceedLimit)
     }
+
+    func rawSnapshot() -> (data: Data, text: String, exceeded: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (data, String(decoding: data, as: UTF8.self), didExceedLimit)
+    }
 }
 
 private final class TerminationState: @unchecked Sendable {
@@ -973,6 +1155,7 @@ private final class TerminationState: @unchecked Sendable {
 private final class ProcessCancellationState: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
+    private var launched = false
     private var process: Process?
     private var continuationBox: ResumeBox<ShellProcessResult>?
 
@@ -993,10 +1176,22 @@ private final class ProcessCancellationState: @unchecked Sendable {
         return true
     }
 
+    func markLaunched() {
+        lock.lock()
+        launched = true
+        let shouldTerminate = cancelled
+        let proc = process
+        lock.unlock()
+
+        if shouldTerminate, let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
     func cancel() {
         lock.lock()
         cancelled = true
-        let proc = process
+        let proc = launched ? process : nil
         let box = continuationBox
         lock.unlock()
 
@@ -1063,10 +1258,12 @@ public func runShellProcessDetailed(
             let terminationState = TerminationState()
             let group = DispatchGroup()
 
-            group.enter() // 1: termination
-            group.enter() // 2: stdout EOF drain
-            group.enter() // 3: stderr EOF drain
+            if cancelState.isCancelled || Task.isCancelled {
+                continuationBox.resume(with: .failure(CancellationError()))
+                return
+            }
 
+            group.enter() // 1: termination
             process.terminationHandler = { proc in
                 terminationState.update(status: proc.terminationStatus, reason: proc.terminationReason)
                 group.leave()
@@ -1075,12 +1272,19 @@ public func runShellProcessDetailed(
             do {
                 try process.run()
             } catch {
+                process.terminationHandler = nil
+                group.leave()
                 continuationBox.resume(with: .failure(error))
                 return
             }
 
+            cancelState.markLaunched()
+
             let stdoutHandle = stdoutPipe.fileHandleForReading
             let stderrHandle = stderrPipe.fileHandleForReading
+
+            group.enter() // 2: stdout EOF drain
+            group.enter() // 3: stderr EOF drain
 
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
@@ -1093,19 +1297,20 @@ public func runShellProcessDetailed(
             }
 
             group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
-                let (status, reason) = terminationState.read()
-                if cancelState.isCancelled || Task.isCancelled || reason == .uncaughtSignal || status == 15 {
+                if cancelState.isCancelled || Task.isCancelled {
                     continuationBox.resume(with: .failure(CancellationError()))
                     return
                 }
 
-                let stdoutSnapshot = stdoutBuffer?.snapshot() ?? (text: "", exceeded: false)
-                let stderrSnapshot = stderrBuffer.snapshot()
+                let (status, reason) = terminationState.read()
+                let effectiveExitCode: Int32 = (reason == .uncaughtSignal && status == 0) ? -1 : status
+                let stdoutSnapshot = stdoutBuffer?.rawSnapshot() ?? (data: Data(), text: "", exceeded: false)
+                let stderrSnapshot = stderrBuffer.rawSnapshot()
                 continuationBox.resume(
                     with: .success(
                         ShellProcessResult(
-                            exitCode: status,
-                            standardOutput: stdoutSnapshot.text,
+                            exitCode: effectiveExitCode,
+                            standardOutputData: stdoutSnapshot.data,
                             standardError: stderrSnapshot.text,
                             stdoutExceededLimit: stdoutSnapshot.exceeded
                         )

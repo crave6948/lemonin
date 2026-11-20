@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import CoreGraphics
+import UniformTypeIdentifiers
 
 /// Represents a convertible payload carried by a global drag session.
 public enum DragPayload: Sendable, Equatable {
@@ -118,6 +119,17 @@ public struct DragSessionStateMachine: Sendable {
         )
     }
 
+    /// Returns true if the pasteboard advertises raw image data (PNG, TIFF, or any UTType conforming to `.image`).
+    public static func pasteboardContainsRawImage(_ pasteboard: NSPasteboard) -> Bool {
+        guard let types = pasteboard.types else { return false }
+        return types.contains { type in
+            if type == .png || type == .tiff {
+                return true
+            }
+            return UTType(type.rawValue)?.conforms(to: .image) ?? false
+        }
+    }
+
     /// Reads and classifies an AppKit drag pasteboard using strict precedence.
     /// `hasRejectedContent` is `true` when the pasteboard explicitly contains non-convertible local files,
     /// raw image data, or non-file URLs without convertible text so fallback to cached payloads is suppressed.
@@ -138,8 +150,7 @@ public struct DragSessionStateMachine: Sendable {
             return (nil, true)
         }
 
-        let types = Set(pasteboard.types ?? [])
-        let hasRawImageData = types.contains(.png) || types.contains(.tiff)
+        let hasRawImageData = pasteboardContainsRawImage(pasteboard)
         if hasRawImageData {
             return (nil, true)
         }
