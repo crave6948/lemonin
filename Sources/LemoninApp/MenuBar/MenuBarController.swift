@@ -10,6 +10,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     public let statusItem: NSStatusItem
     public let preferences: AppPreferences
+    public let conversionEngine: ConversionEngine
     public var clipboardConverter: ClipboardConverter
     public let historyManager: ConversionHistoryManager
     public let workspaceManager: WorkspaceManaging
@@ -26,10 +27,13 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         preferences: AppPreferences = .shared,
         clipboardConverter: ClipboardConverter? = nil,
         historyManager: ConversionHistoryManager? = nil,
-        workspaceManager: WorkspaceManaging? = nil
+        workspaceManager: WorkspaceManaging? = nil,
+        conversionEngine: ConversionEngine? = nil
     ) {
+        let resolvedEngine = conversionEngine ?? clipboardConverter?.engine ?? ConversionEngine()
         self.preferences = preferences
-        self.clipboardConverter = clipboardConverter ?? ClipboardConverter(preferences: preferences)
+        self.conversionEngine = resolvedEngine
+        self.clipboardConverter = clipboardConverter ?? ClipboardConverter(engine: resolvedEngine, preferences: preferences)
         self.historyManager = historyManager ?? ConversionHistoryManager.shared
         self.workspaceManager = workspaceManager ?? SystemWorkspaceManager.shared
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -72,7 +76,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(NSMenuItem.separator())
 
         // 2. Recent Conversions Section (up to 10 items)
-        let entries = ConversionHistoryActionHelper.menuEntries(from: historyManager)
+        let entries = ConversionHistoryActionHelper.menuEntries(
+            from: historyManager,
+            engine: conversionEngine,
+            preferences: preferences
+        )
         let historyHeader = NSMenuItem(title: "Recent Conversions", action: nil, keyEquivalent: "")
         historyHeader.isEnabled = false
         menu.addItem(historyHeader)
@@ -107,6 +115,16 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                 revealItem.representedObject = entry.outputURL
                 revealItem.isEnabled = entry.fileExists
                 submenu.addItem(revealItem)
+
+                submenu.addItem(NSMenuItem.separator())
+
+                let repeatDescriptor = entry.repeatDescriptor
+                let repeatItem = NSMenuItem(title: repeatDescriptor.menuTitle, action: nil, keyEquivalent: "")
+                repeatItem.isEnabled = repeatDescriptor.isAvailable
+                if repeatDescriptor.isAvailable {
+                    repeatItem.submenu = buildRepeatSubmenu(for: entry.item, descriptor: repeatDescriptor)
+                }
+                submenu.addItem(repeatItem)
 
                 itemMenu.submenu = submenu
                 menu.addItem(itemMenu)
@@ -202,6 +220,63 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
+    private func buildRepeatSubmenu(
+        for item: ConversionHistoryItem,
+        descriptor: ConversionHistoryRepeatDescriptor
+    ) -> NSMenu {
+        let repeatSubmenu = NSMenu(title: descriptor.menuTitle)
+        repeatSubmenu.autoenablesItems = false
+
+        if let sameTitle = descriptor.sameConversionTitle {
+            let sameItem = NSMenuItem(
+                title: sameTitle,
+                action: descriptor.sameConversionAction != nil ? #selector(repeatHistoryConversionAction(_:)) : nil,
+                keyEquivalent: ""
+            )
+            if let sameAction = descriptor.sameConversionAction {
+                sameItem.target = self
+                sameItem.representedObject = RepeatHistoryPayload(item: item, action: sameAction)
+                sameItem.isEnabled = true
+            } else {
+                sameItem.isEnabled = false
+            }
+            repeatSubmenu.addItem(sameItem)
+        }
+
+        if descriptor.sameConversionTitle != nil && (!descriptor.formatOptions.isEmpty || !descriptor.pipelineOptions.isEmpty) {
+            repeatSubmenu.addItem(NSMenuItem.separator())
+        }
+
+        for option in descriptor.formatOptions {
+            repeatSubmenu.addItem(makeRepeatOptionItem(option, historyItem: item))
+        }
+
+        if !descriptor.formatOptions.isEmpty && !descriptor.pipelineOptions.isEmpty {
+            repeatSubmenu.addItem(NSMenuItem.separator())
+        }
+
+        for option in descriptor.pipelineOptions {
+            repeatSubmenu.addItem(makeRepeatOptionItem(option, historyItem: item))
+        }
+
+        return repeatSubmenu
+    }
+
+    private func makeRepeatOptionItem(
+        _ option: ConversionHistoryRepeatOption,
+        historyItem: ConversionHistoryItem
+    ) -> NSMenuItem {
+        let menuItem = NSMenuItem(
+            title: option.title,
+            action: option.isEnabled ? #selector(repeatHistoryConversionAction(_:)) : nil,
+            keyEquivalent: ""
+        )
+        menuItem.target = self
+        menuItem.representedObject = RepeatHistoryPayload(item: historyItem, action: option.action)
+        menuItem.isEnabled = option.isEnabled
+        return menuItem
+    }
+
     // MARK: - NSMenuDelegate
 
     public func menuWillOpen(_ menu: NSMenu) {
@@ -211,8 +286,30 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - Public Actions
 
     /// Records conversion details to display in the menu bar and recent history.
-    public func recordLastConversion(sourceURL: URL, outputURL: URL) {
-        historyManager.record(sourceURL: sourceURL, outputURL: outputURL)
+    public func recordLastConversion(
+        sourceURL: URL,
+        outputURL: URL,
+        conversionKind: ConversionHistoryKind? = nil
+    ) {
+        historyManager.record(sourceURL: sourceURL, outputURL: outputURL, conversionKind: conversionKind)
+        if let menu = statusItem.menu {
+            rebuildMenuItems(menu)
+        }
+    }
+
+    /// Records multi-source or ephemeral-source conversion details to display in recent history.
+    public func recordLastConversion(
+        sourceURLs: [URL],
+        sourceName: String? = nil,
+        outputURL: URL,
+        conversionKind: ConversionHistoryKind? = nil
+    ) {
+        historyManager.record(
+            sourceURLs: sourceURLs,
+            sourceName: sourceName,
+            outputURL: outputURL,
+            conversionKind: conversionKind
+        )
         if let menu = statusItem.menu {
             rebuildMenuItems(menu)
         }
@@ -237,6 +334,33 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    @objc private func repeatHistoryConversionAction(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? RepeatHistoryPayload else { return }
+        Task {
+            do {
+                _ = try await ConversionHistoryActionHelper.repeatHistoryItem(
+                    payload.item,
+                    action: payload.action,
+                    engine: conversionEngine,
+                    preferences: preferences,
+                    historyManager: historyManager,
+                    clipboardManager: clipboardConverter.clipboardManager,
+                    workspaceManager: workspaceManager
+                )
+                if let menu = statusItem.menu {
+                    rebuildMenuItems(menu)
+                }
+                SoundFeedback.shared.playSuccessSound()
+            } catch {
+                print("❌ Repeat conversion failed: \(error.localizedDescription)")
+                showErrorAlert(
+                    title: "Lemonin: Repeat Conversion Failed",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
     @objc private func requestAccessibilityAction() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         let trusted = AXIsProcessTrustedWithOptions(options)
@@ -251,7 +375,34 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             do {
                 let result = try await clipboardConverter.convert(to: target, destinationFolder: nil)
                 if !result.outputURLs.isEmpty {
-                    recordLastConversion(sourceURL: result.sourceURL, outputURL: result.outputURL)
+                    if !result.isSourcePersistent {
+                        recordLastConversion(
+                            sourceURLs: [],
+                            sourceName: result.sourceURL.lastPathComponent,
+                            outputURL: result.outputURL,
+                            conversionKind: .format(target)
+                        )
+                    } else if result.sourceURLs.count > 1 && result.outputURLs.count == 1 && target == .pdf {
+                        recordLastConversion(
+                            sourceURLs: result.sourceURLs,
+                            outputURL: result.outputURL,
+                            conversionKind: .mergePDF
+                        )
+                    } else if result.sourceURLs.count == result.outputURLs.count {
+                        for (src, out) in zip(result.sourceURLs, result.outputURLs) {
+                            recordLastConversion(
+                                sourceURL: src,
+                                outputURL: out,
+                                conversionKind: .format(target)
+                            )
+                        }
+                    } else {
+                        recordLastConversion(
+                            sourceURL: result.sourceURL,
+                            outputURL: result.outputURL,
+                            conversionKind: .format(target)
+                        )
+                    }
                 }
                 SoundFeedback.shared.playSuccessSound()
             } catch {
@@ -270,7 +421,12 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             do {
                 let result = try await clipboardConverter.execute(pipeline: pipeline, destinationFolder: nil)
                 if let firstSaved = result.savedOutputURLs.first {
-                    recordLastConversion(sourceURL: result.sourceURL, outputURL: firstSaved)
+                    recordLastConversion(
+                        sourceURLs: [],
+                        sourceName: result.sourceURL.lastPathComponent,
+                        outputURL: firstSaved,
+                        conversionKind: .pipeline(id: pipeline.id, name: pipeline.name)
+                    )
                 }
                 SoundFeedback.shared.playSuccessSound()
             } catch {
@@ -296,17 +452,22 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         guard let pipeline = sender.representedObject as? ConversionPipeline,
               let last = lastConversion else { return }
 
-        let engine = ConversionEngine()
         let destinationFolder = preferences.customOutputFolderURL
         Task {
             do {
-                let result = try await engine.execute(
+                let result = try await conversionEngine.execute(
                     pipeline: pipeline,
                     sourceURL: last.outputURL,
-                    destinationFolder: destinationFolder
+                    destinationFolder: destinationFolder,
+                    clipboardManager: clipboardConverter.clipboardManager,
+                    workspaceManager: workspaceManager
                 )
                 if let firstSaved = result.savedOutputURLs.first {
-                    recordLastConversion(sourceURL: last.outputURL, outputURL: firstSaved)
+                    recordLastConversion(
+                        sourceURL: last.outputURL,
+                        outputURL: firstSaved,
+                        conversionKind: .pipeline(id: pipeline.id, name: pipeline.name)
+                    )
                 }
                 SoundFeedback.shared.playSuccessSound()
             } catch {
@@ -377,4 +538,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         image.isTemplate = true
         return image
     }
+}
+
+private struct RepeatHistoryPayload: Sendable {
+    let item: ConversionHistoryItem
+    let action: ConversionHistoryRepeatAction
 }

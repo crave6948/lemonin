@@ -23,6 +23,7 @@ public enum ClipboardConversionError: Error, LocalizedError, Sendable, Equatable
 public struct ConversionResult: Sendable, Equatable {
     public let sourceURLs: [URL]
     public let outputURLs: [URL]
+    public let isSourcePersistent: Bool
 
     public var sourceURL: URL {
         sourceURLs.first ?? outputURL
@@ -32,14 +33,16 @@ public struct ConversionResult: Sendable, Equatable {
         outputURLs.first ?? URL(fileURLWithPath: "/")
     }
 
-    public init(sourceURLs: [URL], outputURLs: [URL]) {
+    public init(sourceURLs: [URL], outputURLs: [URL], isSourcePersistent: Bool = true) {
         self.sourceURLs = sourceURLs
         self.outputURLs = outputURLs
+        self.isSourcePersistent = isSourcePersistent
     }
 
-    public init(sourceURL: URL, outputURL: URL) {
+    public init(sourceURL: URL, outputURL: URL, isSourcePersistent: Bool = true) {
         self.sourceURLs = [sourceURL]
         self.outputURLs = [outputURL]
+        self.isSourcePersistent = isSourcePersistent
     }
 }
 
@@ -244,7 +247,7 @@ public final class ClipboardConverter: Sendable {
                     to: target,
                     destinationFolder: effectiveDestination
                 )
-                return ConversionResult(sourceURL: tempFileURL, outputURL: outputURL)
+                return ConversionResult(sourceURL: tempFileURL, outputURL: outputURL, isSourcePersistent: false)
             } catch let error as ConversionError {
                 switch error {
                 case .corruptedInputFile:
@@ -277,7 +280,7 @@ public final class ClipboardConverter: Sendable {
                     to: target,
                     destinationFolder: effectiveDestination
                 )
-                return ConversionResult(sourceURL: staged.fileURL, outputURL: outputURL)
+                return ConversionResult(sourceURL: staged.fileURL, outputURL: outputURL, isSourcePersistent: false)
             } catch let error as ConversionError {
                 switch error {
                 case .corruptedInputFile:

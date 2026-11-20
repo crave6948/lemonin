@@ -346,7 +346,12 @@ public final class GlobalDragMonitor {
                     destinationFolder: destinationFolder
                 )
                 print("🍋 Converted dragged text -> \(outputURL.lastPathComponent)")
-                MenuBarController.shared?.recordLastConversion(sourceURL: staged.fileURL, outputURL: outputURL)
+                MenuBarController.shared?.recordLastConversion(
+                    sourceURLs: [],
+                    sourceName: staged.fileURL.lastPathComponent,
+                    outputURL: outputURL,
+                    conversionKind: .format(target)
+                )
                 SoundFeedback.shared.playSuccessSound()
             } catch {
                 print("❌ Text conversion error: \(error)")
@@ -374,7 +379,12 @@ public final class GlobalDragMonitor {
                 )
                 print("🍋 Pipeline '\(pipeline.name)' executed for dragged text")
                 if let firstSaved = result.savedOutputURLs.first {
-                    MenuBarController.shared?.recordLastConversion(sourceURL: staged.fileURL, outputURL: firstSaved)
+                    MenuBarController.shared?.recordLastConversion(
+                        sourceURLs: [],
+                        sourceName: staged.fileURL.lastPathComponent,
+                        outputURL: firstSaved,
+                        conversionKind: .pipeline(id: pipeline.id, name: pipeline.name)
+                    )
                 }
                 SoundFeedback.shared.playSuccessSound()
             } catch {
@@ -403,7 +413,11 @@ public final class GlobalDragMonitor {
                     )
                     print("🍋 Pipeline '\(pipeline.name)' executed for \(url.lastPathComponent) -> final: \(result.finalURL.lastPathComponent)")
                     if let firstSaved = result.savedOutputURLs.first {
-                        MenuBarController.shared?.recordLastConversion(sourceURL: url, outputURL: firstSaved)
+                        MenuBarController.shared?.recordLastConversion(
+                            sourceURL: url,
+                            outputURL: firstSaved,
+                            conversionKind: .pipeline(id: pipeline.id, name: pipeline.name)
+                        )
                     }
                     successCount += 1
                 } catch {
@@ -451,7 +465,11 @@ public final class GlobalDragMonitor {
                     destinationFolder: destinationFolder
                 )
                 print("🍋 Merged \(urls.count) files into single PDF -> \(outputURL.lastPathComponent)")
-                MenuBarController.shared?.recordLastConversion(sourceURL: urls.first!, outputURL: outputURL)
+                MenuBarController.shared?.recordLastConversion(
+                    sourceURLs: urls,
+                    outputURL: outputURL,
+                    conversionKind: .mergePDF
+                )
                 SoundFeedback.shared.playSuccessSound()
             } catch {
                 print("❌ PDF Merge failed: \(error)")
@@ -488,7 +506,11 @@ public final class GlobalDragMonitor {
                         destinationFolder: destinationFolder
                     )
                     print("🍋 Converted \(url.lastPathComponent) -> \(outputURL.lastPathComponent)")
-                    MenuBarController.shared?.recordLastConversion(sourceURL: url, outputURL: outputURL)
+                    MenuBarController.shared?.recordLastConversion(
+                        sourceURL: url,
+                        outputURL: outputURL,
+                        conversionKind: .format(target)
+                    )
                     successfulURLs.append(outputURL)
                 } catch {
                     print("❌ Conversion error for \(url.lastPathComponent): \(error)")
