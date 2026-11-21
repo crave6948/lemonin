@@ -20,6 +20,7 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         public static let radialMenuStyle = "lemonin.preferences.radialMenuStyle"
         public static let recentConversions = "lemonin.preferences.recentConversions"
         public static let allowedSourceBundleIDs = "lemonin.preferences.allowedSourceBundleIDs"
+        public static let triggerKeybindConfig = "lemonin.preferences.triggerKeybindConfig"
     }
 
     /// Initializes with custom UserDefaults suite and optional storage directories, ideal for unit tests and sandboxing.
@@ -148,6 +149,30 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         set {
             objectWillChange.send()
             defaults.set(newValue.rawValue, forKey: Key.radialMenuStyle)
+        }
+    }
+
+    /// Active trigger keybind configuration (either default Shift or a custom 1–4 key combo).
+    /// Defaults to `.defaultShift` and falls back cleanly if persisted data is corrupted.
+    public var triggerKeybindConfig: TriggerKeybindConfig {
+        get {
+            guard let data = defaults.data(forKey: Key.triggerKeybindConfig),
+                  let decoded = try? JSONDecoder().decode(TriggerKeybindConfig.self, from: data) else {
+                return .defaultShift
+            }
+            return decoded
+        }
+        set {
+            // Re-initialize to enforce invariants (custom mode requires a valid customCombo).
+            let normalized = TriggerKeybindConfig(
+                mode: newValue.mode,
+                customCombo: newValue.customCombo,
+                distinguishLeftRightModifiers: newValue.distinguishLeftRightModifiers
+            )
+            objectWillChange.send()
+            if let data = try? JSONEncoder().encode(normalized) {
+                defaults.set(data, forKey: Key.triggerKeybindConfig)
+            }
         }
     }
 
@@ -484,6 +509,7 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
             radialMenuStyle: radialMenuStyle,
             enabledSlices: slicesMap,
             allowedSourceBundleIDs: allowedSourceBundleIDs,
+            triggerKeybindConfig: triggerKeybindConfig,
             backupTimestamp: Date(),
             backupReason: reason
         )
@@ -504,6 +530,7 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         defaults.removeObject(forKey: Key.radialMenuStyle)
         defaults.removeObject(forKey: Key.recentConversions)
         defaults.removeObject(forKey: Key.allowedSourceBundleIDs)
+        defaults.removeObject(forKey: Key.triggerKeybindConfig)
         for cat in SourceCategory.allCases {
             defaults.removeObject(forKey: sliceKey(for: cat))
         }
@@ -554,6 +581,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
     public var radialMenuStyle: RadialMenuStyle
     public var enabledSlices: [String: [TargetFormat]]
     public var allowedSourceBundleIDs: [String]
+    public var triggerKeybindConfig: TriggerKeybindConfig
     public var backupTimestamp: Date
     public var backupReason: String?
 
@@ -564,6 +592,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         radialMenuStyle: RadialMenuStyle,
         enabledSlices: [String: [TargetFormat]],
         allowedSourceBundleIDs: [String] = [DragSessionStateMachine.finderBundleIdentifier],
+        triggerKeybindConfig: TriggerKeybindConfig = .defaultShift,
         backupTimestamp: Date = Date(),
         backupReason: String? = nil
     ) {
@@ -573,6 +602,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         self.radialMenuStyle = radialMenuStyle
         self.enabledSlices = enabledSlices
         self.allowedSourceBundleIDs = AppPreferences.normalizeAllowedSourceBundleIDs(allowedSourceBundleIDs)
+        self.triggerKeybindConfig = triggerKeybindConfig
         self.backupTimestamp = backupTimestamp
         self.backupReason = backupReason
     }
@@ -586,6 +616,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         case radialMenuStyle
         case enabledSlices
         case allowedSourceBundleIDs
+        case triggerKeybindConfig
         case backupTimestamp
         case backupReason
     }
@@ -607,6 +638,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         self.enabledSlices = try container.decode([String: [TargetFormat]].self, forKey: .enabledSlices)
         let decodedAllowed = try container.decodeIfPresent([String].self, forKey: .allowedSourceBundleIDs) ?? []
         self.allowedSourceBundleIDs = AppPreferences.normalizeAllowedSourceBundleIDs(decodedAllowed)
+        self.triggerKeybindConfig = try container.decodeIfPresent(TriggerKeybindConfig.self, forKey: .triggerKeybindConfig) ?? .defaultShift
         self.backupTimestamp = try container.decode(Date.self, forKey: .backupTimestamp)
         self.backupReason = try container.decodeIfPresent(String.self, forKey: .backupReason)
     }
@@ -619,6 +651,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         try container.encode(radialMenuStyle, forKey: .radialMenuStyle)
         try container.encode(enabledSlices, forKey: .enabledSlices)
         try container.encode(allowedSourceBundleIDs, forKey: .allowedSourceBundleIDs)
+        try container.encode(triggerKeybindConfig, forKey: .triggerKeybindConfig)
         try container.encode(backupTimestamp, forKey: .backupTimestamp)
         try container.encode(backupReason, forKey: .backupReason)
     }

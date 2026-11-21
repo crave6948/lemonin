@@ -61,8 +61,8 @@ struct EndToEndIntegrationTests {
         // 2. Drag session state machine
         var stateMachine = DragSessionStateMachine()
         let centerPoint = CGPoint(x: 250, y: 250)
-        stateMachine.handleDragStarted(fileURLs: [sourcePNG], isShiftPressed: true, mouseLocation: centerPoint)
-        assert(stateMachine.isOverlayActive, "Overlay must be active on drag + Shift")
+        stateMachine.handleDragStarted(fileURLs: [sourcePNG], isTriggerActive: true, mouseLocation: centerPoint)
+        assert(stateMachine.isOverlayActive, "Overlay must be active on drag + trigger")
         
         // 3. Geometry calculation to locate PDF slice
         guard let pdfIndex = availableSlices.firstIndex(of: .pdf) else {
@@ -182,7 +182,7 @@ struct EndToEndIntegrationTests {
         let geometry = RadialMenuGeometry(outerRadius: 140, innerRadius: 40)
         
         // Start drag session
-        stateMachine.handleDragStarted(fileURLs: [sourcePNG], isShiftPressed: true, mouseLocation: centerPoint)
+        stateMachine.handleDragStarted(fileURLs: [sourcePNG], isTriggerActive: true, mouseLocation: centerPoint)
         assert(stateMachine.isOverlayActive)
         
         // Move mouse into Center Hub (radius < 40)
@@ -193,9 +193,9 @@ struct EndToEndIntegrationTests {
         stateMachine.handleMouseMoved(to: mouseInHub, geometry: geometry, sliceCount: 4)
         assert(stateMachine.hoveredSliceIndex == nil, "Hovered slice must be nil in center hub")
         
-        // User releases Shift key while still dragging
-        stateMachine.handleShiftKeyUp()
-        assert(!stateMachine.isOverlayActive, "Overlay must dismiss on Shift up")
+        // User releases trigger keybind while still dragging
+        stateMachine.handleTriggerDeactivated()
+        assert(!stateMachine.isOverlayActive, "Overlay must dismiss on trigger release")
         assert(stateMachine.state == .draggingWithoutTrigger(fileURLs: [sourcePNG]), "State must transition to draggingWithoutTrigger")
         
         // Drag finishes or cancelled

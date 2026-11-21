@@ -185,12 +185,12 @@ struct TextConversionTests {
         // 7. State machine transitions for .text payload
         var sm = DragSessionStateMachine()
         let center = CGPoint(x: 200, y: 200)
-        sm.handleDragStarted(payload: .text("Hello world"), isShiftPressed: false, mouseLocation: center)
+        sm.handleDragStarted(payload: .text("Hello world"), isTriggerActive: false, mouseLocation: center)
         assert(sm.state == .draggingTextWithoutTrigger(text: "Hello world"))
         assert(!sm.isOverlayActive)
         assert(sm.currentPayload == .text("Hello world"))
 
-        sm.handleShiftKeyDown(mouseLocation: center, payload: nil)
+        sm.handleTriggerActivated(mouseLocation: center, payload: nil)
         assert(sm.state == .activeTextOverlay(text: "Hello world", centerPoint: center, hoveredSlice: nil))
         assert(sm.isOverlayActive)
         assert(sm.centerPoint == center)
@@ -200,11 +200,11 @@ struct TextConversionTests {
         sm.handleMouseMoved(to: slice0Pos, geometry: geom, sliceCount: 3)
         assert(sm.hoveredSliceIndex == 0)
 
-        sm.handleShiftKeyUp()
+        sm.handleTriggerDeactivated()
         assert(sm.state == .draggingTextWithoutTrigger(text: "Hello world"))
         assert(!sm.isOverlayActive)
 
-        sm.handleShiftKeyDown(mouseLocation: center, payload: .text("Hello world"))
+        sm.handleTriggerActivated(mouseLocation: center, payload: .text("Hello world"))
         sm.handleMouseUp(at: slice0Pos, availableSlices: [.txt, .md, .pdf], geometry: geom)
         assert(sm.state == .convertingText(text: "Hello world", target: .txt))
         sm.finishConverting()

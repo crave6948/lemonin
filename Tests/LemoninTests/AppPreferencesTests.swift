@@ -36,6 +36,9 @@ struct AppPreferencesTests {
         try testAllowedSourceBundleIDsBackupAndReset()
         try testAllowedSourceAppHelperBundleAndFallback()
 
+        // Custom Trigger Keybind Persistence Tests
+        try testTriggerKeybindPersistenceBackupAndReset()
+
         print("  ✔ AppPreferencesTests passed.")
     }
 
@@ -833,5 +836,65 @@ struct AppPreferencesTests {
         func requireSendable<T: Sendable>(_ value: T) -> T { value }
         _ = requireSendable(installedDesc)
         _ = requireSendable(addValid)
+    }
+
+    static func testTriggerKeybindPersistenceBackupAndReset() throws {
+        let (prefs, defaults, suiteName, pipesDir, backupsDir) = makeIsolatedPreferences()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: pipesDir)
+            try? FileManager.default.removeItem(at: backupsDir)
+        }
+
+        // Default must be .defaultShift
+        assert(prefs.triggerKeybindConfig == .defaultShift, "Default triggerKeybindConfig must be .defaultShift")
+
+        // Persist custom combo + distinguishLeftRightModifiers
+        let custom = TriggerKeybindConfig(
+            mode: .custom,
+            customCombo: TriggerCombo(keys: [TriggerKey.leftControl, TriggerKey.rightOption, TriggerKey.keyA]),
+            distinguishLeftRightModifiers: true
+        )
+        prefs.triggerKeybindConfig = custom
+        assert(prefs.triggerKeybindConfig == custom, "Persisted custom trigger config must round-trip")
+        assert(prefs.triggerKeybindConfig.isCustomActive, "Custom trigger must be active")
+
+        // Switching back to defaultShift preserves the saved customCombo while disabling custom mode
+        var switchedBack = prefs.triggerKeybindConfig
+        switchedBack.mode = .defaultShift
+        prefs.triggerKeybindConfig = switchedBack
+        assert(prefs.triggerKeybindConfig.mode == .defaultShift, "Switching to defaultShift must turn custom mode off")
+        assert(prefs.triggerKeybindConfig.customCombo == custom.customCombo, "Saved customCombo should be retained for quick re-enable")
+
+        // Re-enable custom mode and verify backup snapshot includes triggerKeybindConfig
+        prefs.triggerKeybindConfig = custom
+        let backupDir = try prefs.createBackup(reason: "trigger-keybind-backup")
+        let settingsData = try Data(contentsOf: backupDir.appendingPathComponent("settings.json"))
+        let snapshot = try JSONDecoder().decode(AppSettingsSnapshot.self, from: settingsData)
+        assert(snapshot.triggerKeybindConfig == custom, "Backup snapshot must persist triggerKeybindConfig")
+
+        // Legacy snapshot JSON without triggerKeybindConfig must default to .defaultShift
+        let legacyJSON = """
+        {
+            "isSoundEffectsEnabled": true,
+            "customOutputFolderPath": null,
+            "saveInSameFolderAsSource": true,
+            "radialMenuStyle": "concentric",
+            "enabledSlices": {},
+            "backupTimestamp": 0
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(AppSettingsSnapshot.self, from: legacyJSON)
+        assert(decodedLegacy.triggerKeybindConfig == .defaultShift, "Legacy snapshot without triggerKeybindConfig must default to .defaultShift")
+
+        // Corrupted UserDefaults payload must fall back safely to .defaultShift
+        defaults.set(Data("not-json".utf8), forKey: AppPreferences.Key.triggerKeybindConfig)
+        assert(prefs.triggerKeybindConfig == .defaultShift, "Corrupted triggerKeybindConfig data must fall back to .defaultShift")
+
+        // Reset to defaults clears triggerKeybindConfig
+        prefs.triggerKeybindConfig = custom
+        prefs.resetToDefaults()
+        assert(defaults.object(forKey: AppPreferences.Key.triggerKeybindConfig) == nil, "resetToDefaults must clear triggerKeybindConfig key")
+        assert(prefs.triggerKeybindConfig == .defaultShift, "resetToDefaults must restore .defaultShift")
     }
 }

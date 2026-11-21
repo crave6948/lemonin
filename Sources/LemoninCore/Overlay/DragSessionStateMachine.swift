@@ -9,7 +9,7 @@ public enum DragPayload: Sendable, Equatable {
     case text(String)
 }
 
-/// Manages the state machine for global drag-and-drop sessions, trigger key (Shift) interception,
+/// Manages the state machine for global drag-and-drop sessions, trigger keybind interception,
 /// and radial menu interaction.
 public struct DragSessionStateMachine: Sendable {
 
@@ -18,19 +18,19 @@ public struct DragSessionStateMachine: Sendable {
         /// No drag session is active.
         case idle
 
-        /// Files are being dragged across macOS, but the trigger modifier key (Shift) is not active.
+        /// Files are being dragged across macOS, but the trigger keybind is not active.
         case draggingWithoutTrigger(fileURLs: [URL])
 
-        /// Shift is held while dragging files; the radial overlay is active centered at `centerPoint`.
+        /// Trigger keybind is held while dragging files; the radial overlay is active centered at `centerPoint`.
         case activeOverlay(fileURLs: [URL], centerPoint: CGPoint, hoveredSlice: Int?)
 
         /// The user released the file drag over a slice; conversion is in progress.
         case converting(fileURLs: [URL], target: TargetFormat)
 
-        /// Highlighted text is being dragged across macOS without Shift active.
+        /// Highlighted text is being dragged across macOS without the trigger keybind active.
         case draggingTextWithoutTrigger(text: String)
 
-        /// Shift is held while dragging text; the radial overlay is active centered at `centerPoint`.
+        /// Trigger keybind is held while dragging text; the radial overlay is active centered at `centerPoint`.
         case activeTextOverlay(text: String, centerPoint: CGPoint, hoveredSlice: Int?)
 
         /// The user released the text drag over a slice; conversion is in progress.
@@ -210,14 +210,14 @@ public struct DragSessionStateMachine: Sendable {
     }
 
     /// Handles detection of a file drag operation.
-    public mutating func handleDragStarted(fileURLs: [URL], isShiftPressed: Bool, mouseLocation: CGPoint) {
+    public mutating func handleDragStarted(fileURLs: [URL], isTriggerActive: Bool, mouseLocation: CGPoint) {
         let validURLs = Self.filterConvertibleFileURLs(fileURLs)
         guard !validURLs.isEmpty else {
             state = .idle
             return
         }
 
-        if isShiftPressed {
+        if isTriggerActive {
             state = .activeOverlay(fileURLs: validURLs, centerPoint: mouseLocation, hoveredSlice: nil)
         } else {
             state = .draggingWithoutTrigger(fileURLs: validURLs)
@@ -225,16 +225,16 @@ public struct DragSessionStateMachine: Sendable {
     }
 
     /// Handles detection of either a file or highlighted-text drag operation.
-    public mutating func handleDragStarted(payload: DragPayload, isShiftPressed: Bool, mouseLocation: CGPoint) {
+    public mutating func handleDragStarted(payload: DragPayload, isTriggerActive: Bool, mouseLocation: CGPoint) {
         switch payload {
         case .files(let urls):
-            handleDragStarted(fileURLs: urls, isShiftPressed: isShiftPressed, mouseLocation: mouseLocation)
+            handleDragStarted(fileURLs: urls, isTriggerActive: isTriggerActive, mouseLocation: mouseLocation)
         case .text(let rawText):
             guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 state = .idle
                 return
             }
-            if isShiftPressed {
+            if isTriggerActive {
                 state = .activeTextOverlay(text: rawText, centerPoint: mouseLocation, hoveredSlice: nil)
             } else {
                 state = .draggingTextWithoutTrigger(text: rawText)
@@ -242,8 +242,8 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles Shift key press event, optionally providing file URLs if transitioning from idle.
-    public mutating func handleShiftKeyDown(mouseLocation: CGPoint, fileURLs: [URL]? = nil) {
+    /// Handles trigger activation event, optionally providing file URLs if transitioning from idle.
+    public mutating func handleTriggerActivated(mouseLocation: CGPoint, fileURLs: [URL]? = nil) {
         switch state {
         case .draggingWithoutTrigger(let currentURLs):
             let validURLs = Self.filterConvertibleFileURLs(fileURLs ?? currentURLs)
@@ -275,15 +275,15 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles Shift key press event with an explicit drag payload.
-    public mutating func handleShiftKeyDown(mouseLocation: CGPoint, payload: DragPayload?) {
+    /// Handles trigger activation event with an explicit drag payload.
+    public mutating func handleTriggerActivated(mouseLocation: CGPoint, payload: DragPayload?) {
         guard let payload else {
-            handleShiftKeyDown(mouseLocation: mouseLocation, fileURLs: nil)
+            handleTriggerActivated(mouseLocation: mouseLocation, fileURLs: nil)
             return
         }
         switch payload {
         case .files(let urls):
-            handleShiftKeyDown(mouseLocation: mouseLocation, fileURLs: urls)
+            handleTriggerActivated(mouseLocation: mouseLocation, fileURLs: urls)
         case .text(let rawText):
             guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 state = .idle
@@ -310,8 +310,8 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles Shift key release event.
-    public mutating func handleShiftKeyUp() {
+    /// Handles trigger deactivation event (releasing any key in the trigger combo or pressing an extra key).
+    public mutating func handleTriggerDeactivated() {
         switch state {
         case .activeOverlay(let fileURLs, _, _):
             state = .draggingWithoutTrigger(fileURLs: fileURLs)
@@ -388,6 +388,16 @@ public struct DragSessionStateMachine: Sendable {
         case .activeOverlay, .activeTextOverlay:
             return true
         case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+            return false
+        }
+    }
+
+    /// Whether a live drag session is currently in progress (excludes `.idle` and post-drop `.converting` states).
+    public var isDragging: Bool {
+        switch state {
+        case .draggingWithoutTrigger, .activeOverlay, .draggingTextWithoutTrigger, .activeTextOverlay:
+            return true
+        case .idle, .converting, .convertingText:
             return false
         }
     }
