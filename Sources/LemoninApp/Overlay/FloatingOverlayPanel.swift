@@ -26,12 +26,17 @@ public final class FloatingOverlayPanel: NSPanel {
     public override var canBecomeMain: Bool { false }
 
     private var presentationSessionID: Int = 0
+    private var isDismissing: Bool = false
+    private var pendingDismissCompletions: [@MainActor @Sendable () -> Void] = []
 
     /// Positions and presents the panel centered at `screenPoint` using a subtle fade-in animation.
     /// Returns the clamped center point of the window in screen coordinates.
     @discardableResult
     public func present(at screenPoint: CGPoint) -> CGPoint {
         presentationSessionID += 1
+        isDismissing = false
+        pendingDismissCompletions.removeAll()
+        ignoresMouseEvents = false
         let panelWidth = frame.width
         let panelHeight = frame.height
 
@@ -60,34 +65,56 @@ public final class FloatingOverlayPanel: NSPanel {
     }
 
     /// Dismisses the panel with a fade-out animation and orders it out.
-    public func dismiss(animated: Bool = true, completion: (() -> Void)? = nil) {
+    /// Completions are only invoked if this dismiss is not superseded by a subsequent `present(at:)`.
+    public func dismiss(animated: Bool = true, completion: (@MainActor @Sendable () -> Void)? = nil) {
         guard isVisible else {
+            isDismissing = false
+            pendingDismissCompletions.removeAll()
             orderOut(nil)
             completion?()
             return
         }
 
-        let currentSession = presentationSessionID
-
         if animated {
+            if let completion {
+                pendingDismissCompletions.append(completion)
+            }
+            // Coalesce duplicate animated dismiss calls while a fade-out is already in flight
+            // for the current presentation session (e.g. global leftMouseUp followed ms later by performDragOperation).
+            guard !isDismissing else { return }
+
+            isDismissing = true
+            let currentSession = presentationSessionID
+
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.12
                 context.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 animator().alphaValue = 0.0
             }, completionHandler: { [weak self] in
                 Task { @MainActor [weak self] in
-                    guard let self = self, self.presentationSessionID == currentSession else {
-                        completion?()
+                    guard let self, self.presentationSessionID == currentSession else {
                         return
                     }
+                    self.isDismissing = false
                     self.orderOut(nil)
                     self.alphaValue = 1.0
-                    completion?()
+                    let completions = self.pendingDismissCompletions
+                    self.pendingDismissCompletions.removeAll()
+                    for block in completions {
+                        block()
+                    }
                 }
             })
         } else {
+            presentationSessionID += 1
+            isDismissing = false
+            let completions = pendingDismissCompletions
+            pendingDismissCompletions.removeAll()
             orderOut(nil)
             alphaValue = 1.0
+            for block in completions {
+                block()
+            }
             completion?()
         }
     }

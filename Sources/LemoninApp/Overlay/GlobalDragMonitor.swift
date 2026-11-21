@@ -186,6 +186,7 @@ public final class GlobalDragMonitor {
             baselineChangeCount: baselineChangeCount
         ) else {
             cachedPayload = nil
+            dragSourceApplication = nil
             lastChangeCount = baselineChangeCount
             return nil
         }
@@ -208,6 +209,7 @@ public final class GlobalDragMonitor {
             allowedBundleIdentifiers: allowedBundleIDs
         ) else {
             cachedPayload = nil
+            dragSourceApplication = nil
             lastChangeCount = baselineChangeCount
             return nil
         }
@@ -218,13 +220,20 @@ public final class GlobalDragMonitor {
 
         lastChangeCount = currentChangeCount
 
+        // Capture source app before pasteboard IPC and verify it matches the validated frontmost bundle ID.
+        let normalizedBundleID = frontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let candidateSourceApp: NSRunningApplication?
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           frontmost.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedBundleID {
+            candidateSourceApp = frontmost
+        } else {
+            candidateSourceApp = nil
+        }
+
         let (evaluated, _) = DragSessionStateMachine.readDragPayload(from: pboard)
 
-        if evaluated != nil,
-           let frontmost = NSWorkspace.shared.frontmostApplication,
-           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            dragSourceApplication = frontmost
-        }
+        dragSourceApplication = (evaluated != nil) ? candidateSourceApp : nil
 
         cachedPayload = evaluated
         return cachedPayload
@@ -271,6 +280,7 @@ public final class GlobalDragMonitor {
 
         guard !items.isEmpty else { return nil }
 
+        dragTargetView.hostView.viewModel.resetState()
         dragTargetView.hostView.viewModel.radialStyle = preferences.radialMenuStyle
         dragTargetView.hostView.viewModel.subOptionsProvider = DefaultSliceSubOptionsProvider(pipelines: enabledPipelines)
 
@@ -467,21 +477,39 @@ public final class GlobalDragMonitor {
     }
 
     private func dismissOverlay(endingSession: Bool = true) {
-        // Cancel pending dwell timers immediately without clearing hoveredIndex/navigationLevel,
-        // because macOS delivers global leftMouseUp a few ms before DragTargetView.prepareForDragOperation.
-        dragTargetView.hostView.viewModel.cancelDwell()
-        dragTargetView.hostView.viewModel.cancelBackDwell()
-        dragTargetView.hostView.viewModel.cancelPaginationDwell()
+        if endingSession {
+            // Cancel pending dwell timers immediately without clearing hoveredIndex/navigationLevel,
+            // because macOS delivers global leftMouseUp a few ms before DragTargetView.prepareForDragOperation.
+            dragTargetView.hostView.viewModel.cancelDwell()
+            dragTargetView.hostView.viewModel.cancelBackDwell()
+            dragTargetView.hostView.viewModel.cancelPaginationDwell()
+        } else {
+            // Trigger key released mid-drag (no drop pending): ignore further drag hits and reset hover/sub-layer
+            // state immediately so cursor motion or mouse release during fade-out cannot re-arm dwell or trigger a drop.
+            overlayPanel.ignoresMouseEvents = true
+            dragTargetView.hostView.viewModel.clearHover()
+        }
 
-        let appToRestore = dragSourceApplication
+        let wasVisible = overlayPanel.isVisible
+        let appToRestore = wasVisible ? dragSourceApplication : nil
         if endingSession {
             dragSourceApplication = nil
         }
 
-        overlayPanel.dismiss {
-            if NSApp.isActive, let appToRestore, !appToRestore.isTerminated {
-                appToRestore.activate(options: [])
+        overlayPanel.dismiss { [weak self] in
+            guard let self,
+                  let appToRestore,
+                  !appToRestore.isTerminated,
+                  NSApp.isActive,
+                  !self.overlayPanel.isVisible,
+                  NSApp.modalWindow == nil,
+                  NSApp.keyWindow == nil else {
+                return
             }
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: appToRestore)
+            }
+            appToRestore.activate(options: [])
         }
         if endingSession {
             syncDragSessionBaseline()

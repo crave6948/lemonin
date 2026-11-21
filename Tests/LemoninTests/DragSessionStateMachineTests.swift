@@ -436,19 +436,40 @@ public enum DragSessionStateMachineTests {
     }
 
     private static func testCancellingDwellTimersPreservesHoverAndNavigationForDrop() {
-        let vm = LemonRadialViewModel(dwellDuration: 1.0)
         let items: [LemonSliceItem] = [.format(.pdf), .format(.png)]
         let options = [
             SubSliceOption(id: "sub_pdf_single", displayName: "1/pdf", systemImageName: "doc.badge.plus", action: .separateConvert(.pdf)),
             SubSliceOption(id: "sub_pdf_merge", displayName: "All/pdf", systemImageName: "doc.on.doc", action: .mergePDF)
         ]
 
+        // 1. Active main-layer dwell timer cancelled before firing must not transition to .subLayer,
+        //    while preserving hoveredIndex for drop completion.
+        let vm = LemonRadialViewModel(dwellDuration: 0.02)
+        var dwellFired = false
+        vm.onDwellTriggered = { _ in dwellFired = true }
+
+        let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
+        let center = CGPoint(x: 140, y: 140)
+        // North-East quadrant hits slice 0 (.format(.pdf)), which has sub-options for multiple PNGs and arms dwellTask
+        let slice0Point = CGPoint(x: center.x + 60, y: center.y - 60)
+        let sampleURLs = [URL(fileURLWithPath: "/tmp/a.png"), URL(fileURLWithPath: "/tmp/b.png")]
+        vm.updateCursor(at: slice0Point, center: center, geometry: geometry, items: items, sourceURLs: sampleURLs)
+        assert(vm.hoveredIndex == 0, "Precondition: cursor over slice 0 must set hoveredIndex == 0")
+
+        vm.cancelDwell()
+        vm.cancelBackDwell()
+        vm.cancelPaginationDwell()
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        assert(!dwellFired, "Cancelled dwell timer must not fire after dismissal")
+        assert(vm.navigationLevel == .main, "Cancelled dwell timer must remain on .main layer")
+        assert(vm.hoveredIndex == 0, "Cancelling dwell timers must preserve hoveredIndex for drop completion")
+
+        // 2. Sub-layer dwell cancellation preserves hoveredIndex, hoveredSubIndex, and .subLayer navigation.
         vm.hoveredIndex = 0
         vm.activateSubLayer(parentIndex: 0, parentItem: items[0], options: options)
         vm.hoveredSubIndex = 1
 
-        // Dismiss cancels dwell timers immediately without clearing hover/navigation state
-        // so DragTargetView.prepareForDragOperation still succeeds milliseconds later.
         vm.cancelDwell()
         vm.cancelBackDwell()
         vm.cancelPaginationDwell()
@@ -460,5 +481,11 @@ public enum DragSessionStateMachineTests {
         } else {
             assertionFailure("Cancelling dwell timers must not reset navigationLevel to .main")
         }
+
+        // 3. clearHover() (used on Shift-release without drop) resets hover and navigation back to .main.
+        vm.clearHover()
+        assert(vm.hoveredIndex == nil, "clearHover must clear hoveredIndex")
+        assert(vm.hoveredSubIndex == nil, "clearHover must clear hoveredSubIndex")
+        assert(vm.navigationLevel == .main, "clearHover must reset navigationLevel to .main")
     }
 }
