@@ -14,12 +14,14 @@ delegate.onDidFinishLaunching = { @MainActor in
     menuBarController = menuBar
 
     let monitor = GlobalDragMonitor()
+    GlobalDragMonitor.shared = monitor
     monitor.start()
     dragMonitor = monitor
     print("🍋 lemonin Menu Bar & Global drag monitor started.")
 }
 delegate.onWillTerminate = { @MainActor in
     dragMonitor?.stop()
+    GlobalDragMonitor.shared = nil
 }
 
 _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)

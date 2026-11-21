@@ -43,10 +43,22 @@ public enum DragSessionStateMachineTests {
         let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
         let initialPoint = CGPoint(x: 200, y: 300)
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: false, mouseLocation: initialPoint)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: false, mouseLocation: initialPoint)
         assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "Should be in draggingWithoutTrigger state")
         assert(!sm.isOverlayActive, "Overlay must remain inactive without Shift")
+        assert(sm.isDragging, "isDragging must be true in draggingWithoutTrigger state")
         assert(sm.currentFileURLs == dummyURLs, "Current file URLs should match")
+
+        // Also verify isDragging across text drag states
+        var textSM = DragSessionStateMachine()
+        textSM.handleDragStarted(payload: .text("hello"), isTriggerActive: false, mouseLocation: initialPoint)
+        assert(textSM.isDragging && !textSM.isOverlayActive, "isDragging must be true in draggingTextWithoutTrigger")
+        textSM.handleTriggerActivated(mouseLocation: initialPoint)
+        assert(textSM.isDragging && textSM.isOverlayActive, "isDragging must be true in activeTextOverlay")
+        textSM.handleDrop(target: .txt)
+        assert(!textSM.isDragging && !textSM.isOverlayActive, "isDragging must be false in convertingText")
+        textSM.finishConverting()
+        assert(!textSM.isDragging && textSM.state == .idle, "isDragging must be false in idle")
     }
 
     private static func testStartDragWithShift() {
@@ -54,7 +66,7 @@ public enum DragSessionStateMachineTests {
         let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
         let initialPoint = CGPoint(x: 200, y: 300)
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: initialPoint)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: initialPoint)
         assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: initialPoint, hoveredSlice: nil), "Should immediately enter activeOverlay with centerPoint")
         assert(sm.isOverlayActive, "Overlay must be active")
         assert(sm.centerPoint == initialPoint, "Center point must match mouse location")
@@ -67,17 +79,17 @@ public enum DragSessionStateMachineTests {
         let dragPoint = CGPoint(x: 100, y: 150)
         let shiftPoint = CGPoint(x: 120, y: 180)
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: false, mouseLocation: dragPoint)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: false, mouseLocation: dragPoint)
         assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "State should be draggingWithoutTrigger")
 
-        // Press Shift
-        sm.handleShiftKeyDown(mouseLocation: shiftPoint)
+        // Activate trigger
+        sm.handleTriggerActivated(mouseLocation: shiftPoint)
         assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: shiftPoint, hoveredSlice: nil), "State should transition to activeOverlay with shiftPoint as center")
         assert(sm.isOverlayActive, "Overlay should now be active")
 
-        // Release Shift
-        sm.handleShiftKeyUp()
-        assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "State should return to draggingWithoutTrigger when Shift is released")
+        // Deactivate trigger
+        sm.handleTriggerDeactivated()
+        assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "State should return to draggingWithoutTrigger when trigger is released")
         assert(!sm.isOverlayActive, "Overlay should be dismissed")
     }
 
@@ -86,17 +98,17 @@ public enum DragSessionStateMachineTests {
         let dummyURLs = [URL(fileURLWithPath: "/tmp/document.pdf")]
         let startPoint = CGPoint(x: 250, y: 250)
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: false, mouseLocation: startPoint)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: false, mouseLocation: startPoint)
 
-        // Rapid Shift toggling 10 times in a row
+        // Rapid trigger toggling 10 times in a row
         for i in 0..<10 {
             let loc = CGPoint(x: 250 + i, y: 250 + i)
-            sm.handleShiftKeyDown(mouseLocation: loc)
-            assert(sm.isOverlayActive, "Overlay must be active on iteration \(i) when Shift is pressed")
-            assert(sm.centerPoint == loc, "Center point must be updated on shift key down")
+            sm.handleTriggerActivated(mouseLocation: loc)
+            assert(sm.isOverlayActive, "Overlay must be active on iteration \(i) when trigger is pressed")
+            assert(sm.centerPoint == loc, "Center point must be updated on trigger activation")
 
-            sm.handleShiftKeyUp()
-            assert(!sm.isOverlayActive, "Overlay must be inactive on iteration \(i) when Shift is released")
+            sm.handleTriggerDeactivated()
+            assert(!sm.isOverlayActive, "Overlay must be inactive on iteration \(i) when trigger is released")
             assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "Must maintain draggingWithoutTrigger state")
         }
     }
@@ -108,7 +120,7 @@ public enum DragSessionStateMachineTests {
         let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
         let slices: [TargetFormat] = [.png, .webp, .pdf, .tiff] // 4 slices
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
 
         // Move into slice 0 (North-East quadrant)
         let slice0Point = CGPoint(x: center.x + 60, y: center.y - 60)
@@ -133,7 +145,7 @@ public enum DragSessionStateMachineTests {
         let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
         let slices: [TargetFormat] = [.png, .webp, .pdf, .tiff]
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
 
         // Hover over slice 1 (South-East)
         let slice1Point = CGPoint(x: center.x + 60, y: center.y + 60)
@@ -156,7 +168,7 @@ public enum DragSessionStateMachineTests {
         let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
         let slices: [TargetFormat] = [.png, .webp]
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
 
         // Mouse released in center hub
         sm.handleMouseUp(at: center, availableSlices: slices, geometry: geometry)
@@ -170,7 +182,7 @@ public enum DragSessionStateMachineTests {
         let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0, selectionPadding: 24.0)
         let slices: [TargetFormat] = [.png, .webp]
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
 
         // Mouse released far away
         let farPoint = CGPoint(x: 500, y: 500)
@@ -180,7 +192,7 @@ public enum DragSessionStateMachineTests {
 
     private static func testDragEmptyURLsRemainsIdle() {
         var sm = DragSessionStateMachine()
-        sm.handleDragStarted(fileURLs: [], isShiftPressed: true, mouseLocation: .zero)
+        sm.handleDragStarted(fileURLs: [], isTriggerActive: true, mouseLocation: .zero)
         assert(sm.state == .idle, "Empty fileURLs must leave state as .idle")
     }
 
@@ -189,13 +201,13 @@ public enum DragSessionStateMachineTests {
         let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
         let point = CGPoint(x: 150, y: 150)
 
-        // Calling handleShiftKeyDown from .idle without URLs should remain idle
-        sm.handleShiftKeyDown(mouseLocation: point)
-        assert(sm.state == .idle, "handleShiftKeyDown without URLs from idle must remain .idle")
+        // Calling handleTriggerActivated from .idle without URLs should remain idle
+        sm.handleTriggerActivated(mouseLocation: point)
+        assert(sm.state == .idle, "handleTriggerActivated without URLs from idle must remain .idle")
 
-        // Calling handleShiftKeyDown from .idle with URLs should enter .activeOverlay
-        sm.handleShiftKeyDown(mouseLocation: point, fileURLs: dummyURLs)
-        assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: point, hoveredSlice: nil), "handleShiftKeyDown with URLs from idle must transition to .activeOverlay")
+        // Calling handleTriggerActivated from .idle with URLs should enter .activeOverlay
+        sm.handleTriggerActivated(mouseLocation: point, fileURLs: dummyURLs)
+        assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: point, hoveredSlice: nil), "handleTriggerActivated with URLs from idle must transition to .activeOverlay")
         assert(sm.isOverlayActive, "Overlay must be active")
         assert(sm.centerPoint == point, "Center point must match")
     }
@@ -205,14 +217,17 @@ public enum DragSessionStateMachineTests {
         let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
         let center = CGPoint(x: 100, y: 100)
 
-        sm.handleDragStarted(fileURLs: dummyURLs, isShiftPressed: true, mouseLocation: center)
+        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
         assert(sm.isOverlayActive, "Overlay must be active")
+        assert(sm.isDragging, "isDragging must be true while overlay is active")
 
         sm.handleDrop(target: .pdf)
         assert(sm.state == .converting(fileURLs: dummyURLs, target: .pdf), "State must be .converting with target .pdf")
+        assert(!sm.isDragging, "isDragging must be false during post-drop .converting state")
 
         sm.finishConverting()
         assert(sm.state == .idle, "State must reset to .idle after finishConverting")
+        assert(!sm.isDragging, "isDragging must be false when .idle")
     }
 
     @MainActor
@@ -384,16 +399,16 @@ public enum DragSessionStateMachineTests {
 
         // State machine rejection of non-file / remote URLs
         var sm = DragSessionStateMachine()
-        sm.handleDragStarted(fileURLs: [remotePNG], isShiftPressed: true, mouseLocation: .zero)
+        sm.handleDragStarted(fileURLs: [remotePNG], isTriggerActive: true, mouseLocation: .zero)
         assert(sm.state == .idle && !sm.isOverlayActive, "handleDragStarted with remote URL must stay .idle")
 
-        sm.handleShiftKeyDown(mouseLocation: .zero, fileURLs: [remotePNG])
-        assert(sm.state == .idle && !sm.isOverlayActive, "handleShiftKeyDown from .idle with remote URL must stay .idle")
+        sm.handleTriggerActivated(mouseLocation: .zero, fileURLs: [remotePNG])
+        assert(sm.state == .idle && !sm.isOverlayActive, "handleTriggerActivated from .idle with remote URL must stay .idle")
 
-        sm.handleDragStarted(fileURLs: [localPNG], isShiftPressed: false, mouseLocation: .zero)
+        sm.handleDragStarted(fileURLs: [localPNG], isTriggerActive: false, mouseLocation: .zero)
         assert(sm.state == .draggingWithoutTrigger(fileURLs: [localPNG]), "Precondition: valid drag enters draggingWithoutTrigger")
-        sm.handleShiftKeyDown(mouseLocation: .zero, fileURLs: [remotePNG])
-        assert(sm.state == .idle && !sm.isOverlayActive, "handleShiftKeyDown from draggingWithoutTrigger with remote URL must reset to .idle")
+        sm.handleTriggerActivated(mouseLocation: .zero, fileURLs: [remotePNG])
+        assert(sm.state == .idle && !sm.isOverlayActive, "handleTriggerActivated from draggingWithoutTrigger with remote URL must reset to .idle")
     }
 
     private static func testReuseValidatedDragSessionPreservesActiveDrag() {

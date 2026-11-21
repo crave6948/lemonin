@@ -75,7 +75,9 @@ cat <<EOF > "${CONTENTS_DIR}/Info.plist"
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSAccessibilityUsageDescription</key>
-    <string>lemonin requires accessibility access to detect when you are dragging files with the Shift key held down.</string>
+    <string>lemonin requires accessibility access to detect when you are dragging files with your trigger keybind held down.</string>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>lemonin uses input monitoring to detect custom multi-key trigger keybinds while dragging files or text.</string>
 </dict>
 </plist>
 EOF

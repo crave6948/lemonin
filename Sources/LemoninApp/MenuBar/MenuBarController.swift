@@ -64,12 +64,25 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     public func rebuildMenuItems(_ menu: NSMenu) {
         menu.removeAllItems()
 
-        // 1. Accessibility Status Header
+        // 1. Accessibility & Trigger Status Header
         let isTrusted = AXIsProcessTrusted()
-        let statusTitle = isTrusted ? "Status: Ready (Accessibility Granted)" : "Status: Permission Needed ⚠️"
-        let statusHeader = NSMenuItem(title: statusTitle, action: isTrusted ? nil : #selector(requestAccessibilityAction), keyEquivalent: "")
+        let effectiveConfig = GlobalDragMonitor.shared?.effectiveTriggerConfig ?? preferences.triggerKeybindConfig
+        let customTapFailed = preferences.triggerKeybindConfig.isCustomActive && (GlobalDragMonitor.shared?.eventTapFailed == true)
+        let statusTitle: String
+        let statusAction: Selector?
+        if !isTrusted {
+            statusTitle = "Status: Permission Needed ⚠️"
+            statusAction = #selector(requestAccessibilityAction)
+        } else if customTapFailed {
+            statusTitle = "Status: Custom Keybind Permission Needed ⚠️"
+            statusAction = #selector(openCustomKeybindPermissionsAction)
+        } else {
+            statusTitle = "Status: Ready (Trigger: \(effectiveConfig.activeDisplayString))"
+            statusAction = nil
+        }
+        let statusHeader = NSMenuItem(title: statusTitle, action: statusAction, keyEquivalent: "")
         statusHeader.target = self
-        if isTrusted {
+        if statusAction == nil {
             statusHeader.isEnabled = false
         }
         menu.addItem(statusHeader)
@@ -283,6 +296,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - NSMenuDelegate
 
     public func menuWillOpen(_ menu: NSMenu) {
+        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
         rebuildMenuItems(menu)
     }
 
@@ -380,6 +394,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         if !trusted {
             openAccessibilitySettings()
         }
+    }
+
+    @objc private func openCustomKeybindPermissionsAction() {
+        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+        SettingsWindowController.shared.showWindow(tab: .permissions)
     }
 
     @objc private func convertClipboardAction(_ sender: NSMenuItem) {

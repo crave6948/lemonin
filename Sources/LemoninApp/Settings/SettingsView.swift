@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import UniformTypeIdentifiers
 import LemoninCore
 
@@ -27,25 +28,56 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
 public final class SettingsViewModel: ObservableObject {
     @Published public var selectedTab: SettingsTab = .general
     @Published public var selectedCategory: SourceCategory = .image
-    @Published public var isAccessibilityTrusted: Bool = AXIsProcessTrusted()
+    @Published public var permissionStatus: TriggerPermissionStatus = TriggerPermissionStatus(
+        isAccessibilityTrusted: AXIsProcessTrusted(),
+        isInputMonitoringGranted: CGPreflightListenEventAccess(),
+        isEventTapAvailable: false
+    )
     @Published public var isShowingAddPipelineSheet: Bool = false
     @Published public var pipelineToEdit: ConversionPipeline? = nil
     @Published public var bannerMessage: String? = nil
     @Published public var allowedAppsMessage: String? = nil
 
+    // Custom trigger keybind recording state
+    @Published public var isRecordingKeybind: Bool = false
+    @Published public var recordingPreviewChips: [String] = []
+    @Published public var keybindValidationMessage: String? = nil
+
     public let preferences: AppPreferences
+    private var keybindRecorder = TriggerComboRecorder()
+
+    public var isAccessibilityTrusted: Bool {
+        permissionStatus.isAccessibilityTrusted
+    }
+
+    public var isEventTapAvailable: Bool {
+        permissionStatus.isEventTapAvailable
+    }
+
+    public var canUseCustomKeybind: Bool {
+        permissionStatus.canUseCustomKeybind
+    }
 
     public init(preferences: AppPreferences = .shared) {
         self.preferences = preferences
     }
 
     public func refreshAccessibilityStatus() {
-        isAccessibilityTrusted = AXIsProcessTrusted()
+        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+        permissionStatus = GlobalDragMonitor.checkPermissionStatus()
+        if !canUseCustomKeybind && isRecordingKeybind {
+            cancelKeybindRecording()
+        }
     }
 
     public func requestAccessibility() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+        refreshAccessibilityStatus()
+    }
+
+    public func requestInputMonitoring() {
+        _ = CGRequestListenEventAccess()
         refreshAccessibilityStatus()
     }
 
@@ -55,11 +87,162 @@ public final class SettingsViewModel: ObservableObject {
         }
     }
 
+    public func openInputMonitoringSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Trigger Keybind Actions
+
+    public func selectTriggerMode(_ mode: TriggerMode) {
+        keybindValidationMessage = nil
+        switch mode {
+        case .defaultShift:
+            cancelKeybindRecording()
+            var config = preferences.triggerKeybindConfig
+            config.mode = .defaultShift
+            preferences.triggerKeybindConfig = config
+            GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+
+        case .custom:
+            refreshAccessibilityStatus()
+            guard canUseCustomKeybind else {
+                keybindValidationMessage = "Grant required permissions in the Permissions tab before using a custom keybind."
+                return
+            }
+            var config = preferences.triggerKeybindConfig
+            if config.customCombo != nil {
+                config.mode = .custom
+                preferences.triggerKeybindConfig = config
+                GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+            } else {
+                startKeybindRecording()
+            }
+        }
+    }
+
+    public func setDistinguishLeftRightModifiers(_ distinguish: Bool) {
+        guard canUseCustomKeybind, !isRecordingKeybind else { return }
+        keybindValidationMessage = nil
+        var config = preferences.triggerKeybindConfig
+        config.distinguishLeftRightModifiers = distinguish
+        preferences.triggerKeybindConfig = config
+        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+    }
+
+    public func startKeybindRecording() {
+        refreshAccessibilityStatus()
+        guard canUseCustomKeybind else {
+            keybindValidationMessage = "Grant required permissions in the Permissions tab before recording a custom keybind."
+            return
+        }
+
+        let distinguish = preferences.triggerKeybindConfig.distinguishLeftRightModifiers
+        keybindRecorder.start(distinguishLeftRight: distinguish)
+        recordingPreviewChips = []
+        keybindValidationMessage = nil
+
+        guard let monitor = GlobalDragMonitor.shared else {
+            keybindRecorder.cancel()
+            keybindValidationMessage = "Keyboard monitor is not active."
+            return
+        }
+
+        let started = monitor.beginKeybindRecording(
+            handler: { [weak self] type, keyCode, flagsRaw, isAutorepeat in
+                self?.handleRecordedEvent(type: type, keyCode: keyCode, flagsRawValue: flagsRaw, isAutorepeat: isAutorepeat)
+            },
+            onInterrupted: { [weak self] message in
+                guard let self else { return }
+                self.keybindRecorder.cancel()
+                self.isRecordingKeybind = false
+                self.recordingPreviewChips = []
+                self.refreshAccessibilityStatus()
+                self.keybindValidationMessage = message
+            }
+        )
+
+        if started {
+            isRecordingKeybind = true
+        } else {
+            keybindRecorder.cancel()
+            isRecordingKeybind = false
+            refreshAccessibilityStatus()
+            keybindValidationMessage = monitor.lastEventTapError ?? "Unable to capture keystrokes. Check permissions in the Permissions tab."
+        }
+    }
+
+    public func cancelKeybindRecording() {
+        guard isRecordingKeybind else { return }
+        keybindRecorder.cancel()
+        isRecordingKeybind = false
+        recordingPreviewChips = []
+        keybindValidationMessage = nil
+        GlobalDragMonitor.shared?.endKeybindRecording()
+    }
+
+    private func handleRecordedEvent(
+        type: CGEventType,
+        keyCode: UInt16,
+        flagsRawValue: UInt64,
+        isAutorepeat: Bool
+    ) {
+        let event: TriggerRecordEvent
+        switch type {
+        case .keyDown:
+            event = keybindRecorder.handleKeyDown(
+                keyCode: keyCode,
+                flagsRawValue: flagsRawValue,
+                isAutorepeat: isAutorepeat,
+                isKeyDown: { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
+            )
+        case .keyUp:
+            event = keybindRecorder.handleKeyUp(keyCode: keyCode, flagsRawValue: flagsRawValue)
+        case .flagsChanged:
+            event = keybindRecorder.handleFlagsChanged(keyCode: keyCode, flagsRawValue: flagsRawValue)
+        default:
+            return
+        }
+
+        let distinguish = keybindRecorder.distinguishLeftRight
+        switch event {
+        case .inProgress(let liveKeys):
+            recordingPreviewChips = liveKeys.map { $0.displayName(distinguishLeftRight: distinguish) }
+            keybindValidationMessage = nil
+
+        case .committed(let combo):
+            isRecordingKeybind = false
+            recordingPreviewChips = []
+            keybindValidationMessage = nil
+            preferences.triggerKeybindConfig = TriggerKeybindConfig(
+                mode: .custom,
+                customCombo: combo,
+                distinguishLeftRightModifiers: distinguish
+            )
+            GlobalDragMonitor.shared?.endKeybindRecording()
+
+        case .cancelled:
+            isRecordingKeybind = false
+            recordingPreviewChips = []
+            keybindValidationMessage = nil
+            GlobalDragMonitor.shared?.endKeybindRecording()
+
+        case .invalid(let error):
+            recordingPreviewChips = []
+            keybindValidationMessage = error.localizedDescription
+
+        case .ignored:
+            break
+        }
+    }
+
     public var displayCustomFolderPath: String {
         preferences.configuredOutputFolderURL.path
     }
 
     public func chooseCustomFolder() {
+        cancelKeybindRecording()
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -144,6 +327,7 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func chooseAllowedSourceApplication() {
+        cancelKeybindRecording()
         allowedAppsMessage = nil
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -233,6 +417,18 @@ public struct SettingsView: View {
             viewModel.refreshAccessibilityStatus()
             viewModel.allowedAppsMessage = nil
         }
+        .onDisappear {
+            viewModel.cancelKeybindRecording()
+        }
+        .onChange(of: viewModel.selectedTab) { _ in
+            viewModel.cancelKeybindRecording()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            viewModel.cancelKeybindRecording()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            viewModel.cancelKeybindRecording()
+        }
         .sheet(isPresented: $viewModel.isShowingAddPipelineSheet, onDismiss: {
             viewModel.pipelineToEdit = nil
         }) {
@@ -245,6 +441,11 @@ public struct SettingsView: View {
     private var generalTabView: some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 18) {
+                // Trigger Keybind Section
+                triggerKeybindSection
+
+                Divider()
+
                 // Sound Effects Toggle
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Enable Sound Effects", isOn: Binding(
@@ -422,6 +623,204 @@ public struct SettingsView: View {
         }
         .onAppear {
             viewModel.allowedAppsMessage = nil
+            viewModel.keybindValidationMessage = nil
+        }
+    }
+
+    private var triggerKeybindSection: some View {
+        let config = preferences.triggerKeybindConfig
+        let effectiveMode: TriggerMode = (viewModel.canUseCustomKeybind && (config.isCustomActive || viewModel.isRecordingKeybind))
+            ? .custom
+            : .defaultShift
+        let distinguish = config.distinguishLeftRightModifiers
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Trigger Keybind")
+                .font(.headline)
+
+            Text("Hold this trigger while dragging files or text to open the radial menu. Only one trigger is active at a time.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            // Active trigger selector (mutually exclusive: Default Shift OR Custom Keybind)
+            Picker("Active Trigger", selection: Binding<TriggerMode>(
+                get: { effectiveMode },
+                set: { viewModel.selectTriggerMode($0) }
+            )) {
+                Text("Use default Shift (⇧)").tag(TriggerMode.defaultShift)
+                Text("Custom keybind").tag(TriggerMode.custom)
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+            .disabled(!viewModel.canUseCustomKeybind)
+
+            // Permission lock warning
+            if !viewModel.canUseCustomKeybind {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(permissionLockMessage)
+                            .font(.caption)
+                            .foregroundColor(.primary)
+
+                        HStack(spacing: 8) {
+                            Button("Open Permissions") {
+                                viewModel.selectedTab = .permissions
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            if config.isCustomActive {
+                                Button("Use Default Shift") {
+                                    viewModel.selectTriggerMode(.defaultShift)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12))
+                .cornerRadius(8)
+            }
+
+            // Custom combo chips + recorder controls
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
+                    Group {
+                        if viewModel.isRecordingKeybind {
+                            if viewModel.recordingPreviewChips.isEmpty {
+                                Text("Hold 1–4 keys, then release…")
+                                    .font(.caption)
+                                    .foregroundColor(.accentColor)
+                            } else {
+                                keyChipsRow(viewModel.recordingPreviewChips, highlighted: true)
+                            }
+                        } else if let combo = config.customCombo {
+                            keyChipsRow(
+                                combo.chipLabels(distinguishLeftRight: distinguish),
+                                highlighted: config.isCustomActive && viewModel.canUseCustomKeybind
+                            )
+                            .opacity((config.isCustomActive && viewModel.canUseCustomKeybind) ? 1.0 : 0.6)
+                        } else {
+                            Text("No custom keybind set")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color(NSColor.controlBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(viewModel.isRecordingKeybind ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: viewModel.isRecordingKeybind ? 1.5 : 1)
+                    )
+
+                    if viewModel.isRecordingKeybind {
+                        Button("Cancel") {
+                            viewModel.cancelKeybindRecording()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } else {
+                        Button("Record") {
+                            viewModel.startKeybindRecording()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!viewModel.canUseCustomKeybind)
+                    }
+                }
+
+                if viewModel.isRecordingKeybind {
+                    Text("Hold 1–4 keys in any order and release to save. Press Esc to cancel.")
+                        .font(.caption)
+                        .foregroundColor(.accentColor)
+                } else if config.isCustomActive && viewModel.canUseCustomKeybind {
+                    HStack(spacing: 8) {
+                        Text("Exact match in any press order. Non-modifier keys are blocked only while dragging.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Spacer(minLength: 4)
+                        Button("Use Default Shift") {
+                            viewModel.selectTriggerMode(.defaultShift)
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    }
+                }
+
+                if let warning = viewModel.keybindValidationMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundColor(.orange)
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
+                }
+
+                // Left / Right modifier radio buttons
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Left / Right Modifiers:")
+                        .font(.subheadline)
+                        .foregroundColor(.primary)
+
+                    Picker("Left / Right Modifiers", selection: Binding<Bool>(
+                        get: { preferences.triggerKeybindConfig.distinguishLeftRightModifiers },
+                        set: { viewModel.setDistinguishLeftRightModifiers($0) }
+                    )) {
+                        Text("Treat left & right as the same (e.g., ⇧, ⌥)").tag(false)
+                        Text("Distinguish left & right (e.g., Left ⌥, Right ⌥)").tag(true)
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+                    .disabled(!viewModel.canUseCustomKeybind || viewModel.isRecordingKeybind)
+                }
+                .padding(.top, 2)
+            }
+            .padding(.leading, 18)
+        }
+    }
+
+    private var permissionLockMessage: String {
+        if !viewModel.isAccessibilityTrusted {
+            return "Accessibility permission is required before setting a custom keybind. lemonin stays on default Shift until granted."
+        }
+        return "Keyboard event tap permission is not granted (check Input Monitoring or re-enable Accessibility). lemonin stays on default Shift until granted."
+    }
+
+    @ViewBuilder
+    private func keyChipsRow(_ chips: [String], highlighted: Bool) -> some View {
+        FlowLayout(spacing: 5, alignment: .leading) {
+            ForEach(Array(chips.enumerated()), id: \.offset) { idx, label in
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(highlighted ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.14))
+                    .foregroundColor(highlighted ? .accentColor : .primary)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5)
+                            .stroke(highlighted ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.25), lineWidth: 1)
+                    )
+                    .cornerRadius(5)
+
+                if idx < chips.count - 1 {
+                    Text("+")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.secondary)
+                }
+            }
         }
     }
 
@@ -697,24 +1096,72 @@ public struct SettingsView: View {
     private var permissionsTabView: some View {
         GeometryReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     Spacer(minLength: 0)
 
-                    Image(systemName: viewModel.isAccessibilityTrusted ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                    Image(systemName: viewModel.canUseCustomKeybind ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 48, height: 48)
-                        .foregroundColor(viewModel.isAccessibilityTrusted ? .green : .orange)
+                        .frame(width: 44, height: 44)
+                        .foregroundColor(viewModel.canUseCustomKeybind ? .green : .orange)
 
-                    Text(viewModel.isAccessibilityTrusted ? "Accessibility Permission Granted" : "Accessibility Permission Needed")
+                    Text(permissionsHeading)
                         .font(.title3)
                         .fontWeight(.semibold)
 
-                    Text("lemonin requires Accessibility permission to detect the Shift key and cursor position when you drag files in Finder, Desktop, or other apps.")
+                    Text("lemonin requires Accessibility permission to detect your trigger keybind (default Shift or a custom keybind) and cursor position when you drag files in Finder, Desktop, or other apps.")
                         .multilineTextAlignment(.center)
                         .font(.body)
                         .foregroundColor(.secondary)
-                        .padding(.horizontal, 24)
+                        .padding(.horizontal, 16)
+
+                    // Status breakdown card
+                    VStack(alignment: .leading, spacing: 8) {
+                        permissionStatusRow(
+                            title: "Accessibility",
+                            detail: viewModel.isAccessibilityTrusted
+                                ? "Granted — drag detection and default Shift are ready."
+                                : "Required for global drag detection and trigger keybinds.",
+                            isGranted: viewModel.isAccessibilityTrusted
+                        )
+
+                        Divider()
+
+                        permissionStatusRow(
+                            title: "Custom Keybind Event Tap",
+                            detail: viewModel.canUseCustomKeybind
+                                ? "Ready — custom multi-key triggers and drag key blocking are enabled."
+                                : (!viewModel.isAccessibilityTrusted
+                                    ? "Locked until Accessibility permission is granted."
+                                    : "Blocked by macOS — grant Input Monitoring or re-enable Accessibility."),
+                            isGranted: viewModel.canUseCustomKeybind
+                        )
+                    }
+                    .padding(12)
+                    .background(Color(NSColor.controlBackgroundColor).opacity(0.65))
+                    .cornerRadius(8)
+                    .padding(.horizontal, 12)
+
+                    if !viewModel.canUseCustomKeybind {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                                .padding(.top, 1)
+
+                            Text(
+                                !viewModel.isAccessibilityTrusted
+                                    ? "Custom trigger keybinds are disabled until Accessibility permission is granted."
+                                    : "Keyboard event tap could not be created. Grant Input Monitoring permission (or toggle lemonin off and on in Accessibility after updating) and click Refresh Status. lemonin will stay on default Shift until granted."
+                            )
+                            .font(.caption)
+                            .foregroundColor(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(10)
+                        .background(Color.orange.opacity(0.12))
+                        .cornerRadius(8)
+                        .padding(.horizontal, 12)
+                    }
 
                     FlowLayout(spacing: 10, alignment: .center) {
                         if !viewModel.isAccessibilityTrusted {
@@ -723,7 +1170,20 @@ public struct SettingsView: View {
                             }
                             .buttonStyle(.borderedProminent)
 
-                            Button("Open System Settings") {
+                            Button("Open Accessibility Settings") {
+                                viewModel.openAccessibilitySettings()
+                            }
+                        } else if !viewModel.isEventTapAvailable {
+                            Button("Grant Input Monitoring") {
+                                viewModel.requestInputMonitoring()
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button("Open Input Monitoring") {
+                                viewModel.openInputMonitoringSettings()
+                            }
+
+                            Button("Open Accessibility") {
                                 viewModel.openAccessibilitySettings()
                             }
                         }
@@ -732,13 +1192,42 @@ public struct SettingsView: View {
                             viewModel.refreshAccessibilityStatus()
                         }
                     }
-                    .padding(.top, 8)
+                    .padding(.top, 4)
 
                     Spacer(minLength: 0)
                 }
                 .padding(.trailing, 10)
                 .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
+        }
+    }
+
+    private var permissionsHeading: String {
+        if viewModel.canUseCustomKeybind {
+            return "All Permissions Granted"
+        }
+        if !viewModel.isAccessibilityTrusted {
+            return "Accessibility Permission Needed"
+        }
+        return "Custom Keybind Permission Needed"
+    }
+
+    private func permissionStatusRow(title: String, detail: String, isGranted: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: isGranted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundColor(isGranted ? .green : .orange)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline)
+                    .fontWeight(.medium)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer(minLength: 0)
         }
     }
 }

@@ -50,6 +50,10 @@ final class LemoninTestRunner {
             DragSessionStateMachineTests.run()
         }
 
+        runSuite("TriggerKeybind") {
+            try TriggerKeybindTests.runAll()
+        }
+
         runSuite("AppPreferences") {
             try AppPreferencesTests.runAll()
         }

@@ -8,20 +8,26 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     public static let shared = SettingsWindowController()
 
     private var window: NSWindow?
+    private let viewModel: SettingsViewModel
 
     public override init() {
+        self.viewModel = SettingsViewModel()
         super.init()
     }
 
-    /// Presents and focuses the Preferences window.
-    public func showWindow() {
+    /// Presents and focuses the Preferences window, optionally selecting a specific tab.
+    public func showWindow(tab: SettingsTab? = nil) {
+        if let tab {
+            viewModel.selectedTab = tab
+        }
+
         if let existingWindow = window {
             existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
 
-        let settingsView = SettingsView()
+        let settingsView = SettingsView(viewModel: viewModel)
         let hostingController = NSHostingController(rootView: settingsView)
 
         let newWindow = NSWindow(
@@ -42,6 +48,16 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
+        // Ensure any in-progress keybind recording and UI state are safely terminated when the window closes.
+        viewModel.cancelKeybindRecording()
         // Retain controller reference, window is kept for fast re-opening
+    }
+
+    public func windowDidResignKey(_ notification: Notification) {
+        viewModel.cancelKeybindRecording()
+    }
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        viewModel.refreshAccessibilityStatus()
     }
 }
