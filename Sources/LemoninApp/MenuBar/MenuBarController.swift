@@ -296,6 +296,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - NSMenuDelegate
 
     public func menuWillOpen(_ menu: NSMenu) {
+        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
         rebuildMenuItems(menu)
     }
 

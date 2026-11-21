@@ -46,11 +46,14 @@ public final class GlobalDragMonitor {
 
     private var globalMonitor: Any?
     private var localMonitor: Any?
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var eventTap: CFMachPort?
     private var eventTapRunLoopSource: CFRunLoopSource?
     private var preferencesCancellable: AnyCancellable?
     private var isStarted: Bool = false
-    private var isHandlingTapEvent: Bool = false
+    private var tapEventHandlingDepth: Int = 0
+    private var isHandlingTapEvent: Bool { tapEventHandlingDepth > 0 }
+    private var tapDisableReenableTimestamps: [TimeInterval] = []
     private var cachedTriggerConfig: TriggerKeybindConfig
 
     private var baselineChangeCount: Int
@@ -125,19 +128,51 @@ public final class GlobalDragMonitor {
 
         let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .flagsChanged, .leftMouseUp]
 
-        // Global monitor for events when other apps are active (Finder, Desktop, etc.)
+        // Global monitor for events when other apps are active (Finder, Desktop, etc.).
+        // Dispatch synchronously when already on the main thread so mouse state stays chronologically
+        // aligned with the main-run-loop CGEventTap without an async Task hop.
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
-            Task { @MainActor [weak self] in
-                self?.handleEvent(event)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { [weak self] in
+                    self?.handleEvent(event)
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.handleEvent(event)
+                }
             }
         }
 
         // Local monitor for events within lemonin
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: eventMask) { [weak self] event in
-            Task { @MainActor [weak self] in
-                self?.handleEvent(event)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { [weak self] in
+                    self?.handleEvent(event)
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.handleEvent(event)
+                }
             }
             return event
+        }
+
+        // Reset tracked key/modifier state across sleep, wake, display-sleep, and session-switch boundaries
+        // where macOS stops delivering flagsChanged/keyUp events to the session event tap.
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let boundaryNotifications: [Notification.Name] = [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification
+        ]
+        workspaceObservers = boundaryNotifications.map { name in
+            workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                let isWake = (name == NSWorkspace.didWakeNotification)
+                Task { @MainActor [weak self] in
+                    self?.resetInputAndSessionStateForSystemBoundary(resyncTap: isWake)
+                }
+            }
         }
 
         // Observe preference changes on the next main run-loop turn (after defaults have been written),
@@ -150,6 +185,9 @@ public final class GlobalDragMonitor {
                 guard updated != self.cachedTriggerConfig else { return }
                 self.cachedTriggerConfig = updated
                 self.syncEventTapForCurrentState()
+                if self.keybindRecordingHandler == nil {
+                    self.isTriggerCurrentlyActive = self.triggerMatcher.isTriggered(for: self.effectiveTriggerConfig)
+                }
             }
 
         syncEventTapForCurrentState()
@@ -162,7 +200,20 @@ public final class GlobalDragMonitor {
         preferencesCancellable = nil
         keybindRecordingHandler = nil
         keybindRecordingInterruptedHandler = nil
-        teardownEventTap()
+
+        if !workspaceObservers.isEmpty {
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            for observer in workspaceObservers {
+                workspaceCenter.removeObserver(observer)
+            }
+            workspaceObservers.removeAll()
+        }
+
+        if isHandlingTapEvent {
+            detachAndDeferEventTapInvalidation()
+        } else {
+            teardownEventTap()
+        }
 
         if let gm = globalMonitor {
             NSEvent.removeMonitor(gm)
@@ -176,10 +227,36 @@ public final class GlobalDragMonitor {
         dragSourceApplication = nil
         triggerMatcher.reset()
         suppressedKeyCodes.removeAll()
+        tapDisableReenableTimestamps.removeAll()
         isTriggerCurrentlyActive = false
         eventTapFailed = false
         lastEventTapError = nil
         stateMachine.cancel()
+    }
+
+    private func resetInputAndSessionStateForSystemBoundary(resyncTap: Bool = false) {
+        triggerMatcher.reset()
+        suppressedKeyCodes.removeAll()
+        isTriggerCurrentlyActive = false
+
+        if stateMachine.isOverlayActive || stateMachine.isDragging {
+            stateMachine.cancel()
+            dismissOverlay(endingSession: true)
+        }
+
+        if keybindRecordingHandler != nil || keybindRecordingInterruptedHandler != nil {
+            let interrupted = keybindRecordingInterruptedHandler
+            keybindRecordingHandler = nil
+            keybindRecordingInterruptedHandler = nil
+            if isStarted {
+                syncEventTapForCurrentState()
+            } else {
+                teardownEventTap()
+            }
+            interrupted?("Key capture was cancelled when the session became inactive.")
+        } else if resyncTap && isStarted {
+            syncEventTapForCurrentState()
+        }
     }
 
     /// Re-evaluates trigger preferences and retries creating the keyboard event tap if needed
@@ -188,6 +265,9 @@ public final class GlobalDragMonitor {
         cachedTriggerConfig = preferences.triggerKeybindConfig
         guard isStarted else { return }
         syncEventTapForCurrentState()
+        if keybindRecordingHandler == nil {
+            isTriggerCurrentlyActive = triggerMatcher.isTriggered(for: effectiveTriggerConfig)
+        }
     }
 
     /// Enters keybind recording mode using the shared `CGEventTap`, swallowing all keyboard events
@@ -229,15 +309,16 @@ public final class GlobalDragMonitor {
         keybindRecordingInterruptedHandler = nil
         cachedTriggerConfig = preferences.triggerKeybindConfig
         triggerMatcher.reset()
-        suppressedKeyCodes.removeAll()
         isTriggerCurrentlyActive = false
+        // Intentionally preserve `suppressedKeyCodes` across recording exit when the tap stays active,
+        // so any trailing autorepeat / keyUp (e.g. Esc cancel) remains balanced with its swallowed keyDown.
 
         if isHandlingTapEvent {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 if self.isStarted {
                     self.syncEventTapForCurrentState()
-                } else {
+                } else if self.keybindRecordingHandler == nil {
                     self.teardownEventTap()
                 }
             }
@@ -297,9 +378,11 @@ public final class GlobalDragMonitor {
         ) else {
             return false
         }
+        CGEvent.tapEnable(tap: tap, enable: true)
+        let isEnabled = CGEvent.tapIsEnabled(tap: tap)
         CGEvent.tapEnable(tap: tap, enable: false)
         CFMachPortInvalidate(tap)
-        return true
+        return isEnabled
     }
 
     // MARK: - CGEventTap Lifecycle
@@ -382,6 +465,7 @@ public final class GlobalDragMonitor {
         self.isEventTapActive = true
         self.eventTapFailed = false
         self.lastEventTapError = nil
+        self.tapDisableReenableTimestamps.removeAll()
         return true
     }
 
@@ -398,7 +482,39 @@ public final class GlobalDragMonitor {
             eventTap = nil
         }
         isEventTapActive = false
+        triggerMatcher.reset()
+        isTriggerCurrentlyActive = false
         suppressedKeyCodes.removeAll()
+        tapDisableReenableTimestamps.removeAll()
+    }
+
+    /// Synchronously disables and detaches the current `CFMachPort` and `CFRunLoopSource` from `self`,
+    /// then defers `CFRunLoopRemoveSource` / `CFMachPortInvalidate` onto the next main-queue turn so
+    /// invalidation never happens mid-callback, `ensureEventTapInstalled()` can never resurrect a doomed
+    /// tap, and port cleanup still runs even if `self` deallocates before the async block executes.
+    private func detachAndDeferEventTapInvalidation(afterCleanup: (@MainActor () -> Void)? = nil) {
+        let tapToInvalidate = eventTap
+        let sourceToRemove = eventTapRunLoopSource
+        if let tapToInvalidate {
+            CGEvent.tapEnable(tap: tapToInvalidate, enable: false)
+        }
+        eventTap = nil
+        eventTapRunLoopSource = nil
+        isEventTapActive = false
+        triggerMatcher.reset()
+        isTriggerCurrentlyActive = false
+        suppressedKeyCodes.removeAll()
+        tapDisableReenableTimestamps.removeAll()
+
+        DispatchQueue.main.async {
+            if let sourceToRemove {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), sourceToRemove, .commonModes)
+            }
+            if let tapToInvalidate {
+                CFMachPortInvalidate(tapToInvalidate)
+            }
+            afterCleanup?()
+        }
     }
 
     private static let eventTapCallback: CGEventTapCallBack = { proxy, type, event, userInfo in
@@ -416,44 +532,63 @@ public final class GlobalDragMonitor {
         type: CGEventType,
         event: CGEvent
     ) -> Unmanaged<CGEvent>? {
-        isHandlingTapEvent = true
-        defer { isHandlingTapEvent = false }
+        tapEventHandlingDepth += 1
+        defer { tapEventHandlingDepth -= 1 }
 
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             triggerMatcher.reset()
             suppressedKeyCodes.removeAll()
 
-            // Cancel any in-progress recording so a dropped keyUp can never trap Esc while swallowing all keys.
-            if let interrupted = keybindRecordingInterruptedHandler {
-                keybindRecordingHandler = nil
-                keybindRecordingInterruptedHandler = nil
-                DispatchQueue.main.async {
-                    interrupted("Key capture was interrupted by macOS. Click Record to try again.")
-                }
-            }
+            // Always clear recording handlers unconditionally (even if onInterrupted is nil) so a
+            // tap-disabled event can never leave global key capture stuck active.
+            let interrupted = keybindRecordingInterruptedHandler
+            keybindRecordingHandler = nil
+            keybindRecordingInterruptedHandler = nil
 
             if isTriggerCurrentlyActive {
                 isTriggerCurrentlyActive = false
                 if stateMachine.isOverlayActive {
                     DispatchQueue.main.async { [weak self] in
-                        guard let self, !self.isTriggerCurrentlyActive else { return }
+                        guard let self, !self.isTriggerCurrentlyActive, self.stateMachine.isOverlayActive else { return }
                         self.stateMachine.handleTriggerDeactivated()
                         self.dismissOverlay(endingSession: false)
                     }
                 }
             }
 
+            let failedTap = eventTap
+            let stillNeedsTap = isStarted && cachedTriggerConfig.isCustomActive
+
+            // Only re-enable on transient timeouts when custom trigger still needs the tap, with a
+            // bounded monotonic retry budget (<= 3 within 5s). Never blindly re-enable on .tapDisabledByUserInput.
             var reenabled = false
-            if AXIsProcessTrusted(), let tap = eventTap, CFMachPortIsValid(tap) {
-                CGEvent.tapEnable(tap: tap, enable: true)
-                reenabled = CGEvent.tapIsEnabled(tap: tap)
+            if type == .tapDisabledByTimeout,
+               stillNeedsTap,
+               AXIsProcessTrusted(),
+               let tap = failedTap,
+               CFMachPortIsValid(tap) {
+                let now = ProcessInfo.processInfo.systemUptime
+                tapDisableReenableTimestamps = tapDisableReenableTimestamps.filter { now - $0 < 5.0 }
+                if tapDisableReenableTimestamps.count < 3 {
+                    tapDisableReenableTimestamps.append(now)
+                    CGEvent.tapEnable(tap: tap, enable: true)
+                    reenabled = CGEvent.tapIsEnabled(tap: tap)
+                }
             }
+
             if !reenabled {
-                isEventTapActive = false
-                eventTapFailed = true
-                lastEventTapError = "Keyboard event tap was disabled by macOS. Falling back to default Shift."
-                DispatchQueue.main.async { [weak self] in
-                    self?.teardownEventTap()
+                if stillNeedsTap {
+                    eventTapFailed = true
+                    lastEventTapError = "Keyboard event tap was disabled by macOS. Falling back to default Shift."
+                }
+                // Synchronously detach the doomed tap so ensureEventTapInstalled() cannot resurrect it,
+                // then invalidate on the next main-queue turn before notifying any interrupted recording.
+                detachAndDeferEventTapInvalidation {
+                    interrupted?("Key capture was interrupted by macOS. Click Record to try again.")
+                }
+            } else if let interrupted {
+                DispatchQueue.main.async {
+                    interrupted("Key capture was interrupted by macOS. Click Record to try again.")
                 }
             }
             return Unmanaged.passUnretained(event)
@@ -468,6 +603,15 @@ public final class GlobalDragMonitor {
         let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 
         if let recordingHandler = keybindRecordingHandler {
+            // Track swallowed non-modifier keyDowns so exiting recording (e.g. Esc cancel) while
+            // the tap stays active still swallows matching autorepeat and orphan keyUp cleanly.
+            if !TriggerKey.holdableModifierKeyCodes.contains(keyCode) && keyCode != TriggerKey.capsLock.keyCode {
+                if type == .keyDown && !isAutorepeat {
+                    suppressedKeyCodes.insert(keyCode)
+                } else if type == .keyUp {
+                    suppressedKeyCodes.remove(keyCode)
+                }
+            }
             recordingHandler(type, keyCode, flagsRaw, isAutorepeat)
             return nil
         }
@@ -490,15 +634,18 @@ public final class GlobalDragMonitor {
         let config = effectiveTriggerConfig
         let isLeftMouseDown = (NSEvent.pressedMouseButtons & 1) != 0
 
-        // Only inspect the drag pasteboard on the fast path when a combo non-modifier key is pressed during a mouse hold.
+        // Avoid synchronous NSPasteboard/NSWorkspace IPC inside the .defaultTap callback (which risks
+        // .tapDisabledByTimeout if a source app stalls promise resolution). Mouse monitors run
+        // synchronously on the main thread and keep `stateMachine.isDragging` and `cachedPayload` fresh.
         var shouldSuppress = false
         if type == .keyDown || type == .keyUp {
             let isComboNonModifierKeyDown = (type == .keyDown)
                 && isLeftMouseDown
                 && config.isCustomActive
                 && (config.customCombo?.nonModifierKeyCodes.contains(keyCode) == true)
+            let hasCachedFreshDragPayload = (cachedPayload != nil) && (lastChangeCount != baselineChangeCount)
             let isDragActive = isComboNonModifierKeyDown
-                && (stateMachine.isDragging || (inspectDraggedPayload() != nil))
+                && (stateMachine.isDragging || hasCachedFreshDragPayload)
 
             shouldSuppress = TriggerKeyMatcher.shouldSuppressNonModifierKey(
                 keyCode: keyCode,
@@ -545,6 +692,9 @@ public final class GlobalDragMonitor {
             CGEventSource.keyState(.hidSystemState, key: CGKeyCode(keyCode))
         }
         triggerMatcher.pruneReleasedKeys(isKeyDown: hidCheck)
+        // Clear any modifier families whose coarse session flag is 0 (recovers from Lock Screen / Secure Input
+        // missed flagsChanged events while preserving held right-side modifiers, active Fn, and session-injected modifiers).
+        triggerMatcher.pruneReleasedModifiers(coarseFlagsRawValue: CGEventSource.flagsState(.combinedSessionState).rawValue)
         suppressedKeyCodes = suppressedKeyCodes.filter(hidCheck)
 
         // Only reconcile from NSEvent.modifierFlags in passive mode; when CGEventTap is active it is the
@@ -575,6 +725,7 @@ public final class GlobalDragMonitor {
             if deferUI {
                 DispatchQueue.main.async { [weak self] in
                     guard let self,
+                          self.isStarted,
                           self.keybindRecordingHandler == nil,
                           self.isTriggerCurrentlyActive,
                           (NSEvent.pressedMouseButtons & 1) != 0,
@@ -622,6 +773,8 @@ public final class GlobalDragMonitor {
             if stateMachine.isOverlayActive {
                 stateMachine.cancel()
                 dismissOverlay()
+            } else if stateMachine.isDragging {
+                stateMachine.cancel()
             }
             return
         }

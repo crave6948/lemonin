@@ -638,7 +638,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         self.enabledSlices = try container.decode([String: [TargetFormat]].self, forKey: .enabledSlices)
         let decodedAllowed = try container.decodeIfPresent([String].self, forKey: .allowedSourceBundleIDs) ?? []
         self.allowedSourceBundleIDs = AppPreferences.normalizeAllowedSourceBundleIDs(decodedAllowed)
-        self.triggerKeybindConfig = try container.decodeIfPresent(TriggerKeybindConfig.self, forKey: .triggerKeybindConfig) ?? .defaultShift
+        self.triggerKeybindConfig = (try? container.decodeIfPresent(TriggerKeybindConfig.self, forKey: .triggerKeybindConfig)) ?? .defaultShift
         self.backupTimestamp = try container.decode(Date.self, forKey: .backupTimestamp)
         self.backupReason = try container.decodeIfPresent(String.self, forKey: .backupReason)
     }

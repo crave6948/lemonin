@@ -71,18 +71,32 @@ struct TriggerKeybindTests {
             assertionFailure("Combo containing Caps Lock must fail with .unsupportedKey")
         }
 
-        // Esc alone -> reserved
+        // Esc alone AND Esc combined with a modifier -> reserved (Esc cancels drags/recording)
         if case .failure(.reservedCombo) = TriggerComboValidator.validate([TriggerKey.escape], distinguishLeftRight: false) {
             // pass
         } else {
             assertionFailure("Esc alone must be blocked")
         }
-
-        // Esc combined with a modifier -> allowed
-        if case .success = TriggerComboValidator.validate([TriggerKey.leftControl, TriggerKey.escape], distinguishLeftRight: false) {
+        if case .failure(.reservedCombo) = TriggerComboValidator.validate([TriggerKey.leftControl, TriggerKey.escape], distinguishLeftRight: false) {
             // pass
         } else {
-            assertionFailure("Ctrl + Esc should be allowed")
+            assertionFailure("Ctrl + Esc must be blocked so Esc always cancels drags")
+        }
+
+        // Cmd alone and Opt + Cmd -> blocked (macOS Drag Manager strips .copy/.generic masks)
+        for cmd in [TriggerKey.leftCommand, TriggerKey.rightCommand] {
+            for distinguish in [false, true] {
+                if case .failure(.reservedCombo) = TriggerComboValidator.validate([cmd], distinguishLeftRight: distinguish) {
+                    // pass
+                } else {
+                    assertionFailure("Cmd alone (\(cmd), distinguish=\(distinguish)) must be blocked")
+                }
+                if case .failure(.reservedCombo) = TriggerComboValidator.validate([TriggerKey.leftOption, cmd], distinguishLeftRight: distinguish) {
+                    // pass
+                } else {
+                    assertionFailure("Opt+Cmd (\(cmd), distinguish=\(distinguish)) must be blocked")
+                }
+            }
         }
 
         // Left Cmd + Q & Right Cmd + Q -> blocked in BOTH modes
@@ -323,6 +337,25 @@ struct TriggerKeybindTests {
         // Releasing Fn clears it
         fnMatcher.handleFlagsChanged(keyCode: TriggerKey.function.keyCode, flagsRawValue: 0)
         assert(!fnMatcher.isTriggered(for: fnAConfig), "Releasing Fn must deactivate")
+
+        // Releasing physical Fn while an arrow key holds maskSecondaryFn == 1 must toggle Fn off
+        var fnArrowMatcher = TriggerKeyMatcher()
+        fnArrowMatcher.handleKeyDown(keyCode: 0x7B, flagsRawValue: ModifierFlagsMask.function)
+        fnArrowMatcher.handleFlagsChanged(keyCode: TriggerKey.function.keyCode, flagsRawValue: ModifierFlagsMask.function)
+        assert(fnArrowMatcher.pressedKeyCodes.contains(TriggerKey.function.keyCode), "Physical Fn down must register while arrow key held")
+        fnArrowMatcher.handleFlagsChanged(keyCode: TriggerKey.function.keyCode, flagsRawValue: ModifierFlagsMask.function)
+        assert(!fnArrowMatcher.pressedKeyCodes.contains(TriggerKey.function.keyCode), "Physical Fn release while arrow key keeps maskSecondaryFn must remove Fn")
+
+        // Synthetic / virtual modifier event with coarse flags only (no device side bits)
+        var syntheticMatcher = TriggerKeyMatcher()
+        syntheticMatcher.handleFlagsChanged(keyCode: TriggerKey.leftShift.keyCode, flagsRawValue: ModifierFlagsMask.shift)
+        assert(syntheticMatcher.pressedKeyCodes == [TriggerKey.leftShift.keyCode], "Coarse-only Left Shift press must register Left Shift")
+        syntheticMatcher.handleFlagsChanged(keyCode: TriggerKey.rightShift.keyCode, flagsRawValue: ModifierFlagsMask.shift)
+        assert(syntheticMatcher.pressedKeyCodes == [TriggerKey.leftShift.keyCode, TriggerKey.rightShift.keyCode], "Coarse-only Right Shift press while Left Shift held must add Right Shift")
+        syntheticMatcher.handleFlagsChanged(keyCode: TriggerKey.leftShift.keyCode, flagsRawValue: ModifierFlagsMask.shift)
+        assert(syntheticMatcher.pressedKeyCodes == [TriggerKey.rightShift.keyCode], "Coarse-only Left Shift release while both held must remove Left Shift")
+        syntheticMatcher.handleFlagsChanged(keyCode: TriggerKey.rightShift.keyCode, flagsRawValue: 0)
+        assert(syntheticMatcher.pressedKeyCodes.isEmpty, "Coarse shift cleared must remove remaining shift")
     }
 
     // MARK: - 8. Stuck-Key Pruning
@@ -358,6 +391,17 @@ struct TriggerKeybindTests {
                 TriggerKey.keyA.keyCode
             ],
             "Stale released non-modifier key B must be pruned while held A and all modifiers (including Right Shift/Ctrl/Fn) remain untouched"
+        )
+
+        // pruneReleasedModifiers clears modifier families whose coarse flag is 0 (Lock Screen / Secure Input recovery)
+        // while preserving held right-side modifiers & Fn and never inserting new modifiers.
+        matcher.pruneReleasedModifiers(coarseFlagsRawValue: ModifierFlagsMask.shift | ModifierFlagsMask.option)
+        assert(
+            matcher.pressedKeyCodes == [
+                TriggerKey.rightShift.keyCode,
+                TriggerKey.keyA.keyCode
+            ],
+            "pruneReleasedModifiers must remove Control & Fn (coarse 0), preserve Right Shift & A, and never insert Option"
         )
     }
 
@@ -533,6 +577,51 @@ struct TriggerKeybindTests {
         let ctrlReleaseAfterCaps = recorder.handleFlagsChanged(keyCode: TriggerKey.leftControl.keyCode, flagsRawValue: ModifierFlagsMask.capsLock)
         assert(ctrlReleaseAfterCaps == .ignored, "Releasing Ctrl after mid-chord Caps Lock must NOT commit Ctrl, got \(ctrlReleaseAfterCaps)")
         assert(recorder.isRecording, "Recorder must stay ready after invalidated mid-chord")
+
+        // 6. Autorepeat keyDown is ignored during recording
+        recorder.start(distinguishLeftRight: false)
+        let repeatEvent = recorder.handleKeyDown(keyCode: TriggerKey.keyA.keyCode, flagsRawValue: 0, isAutorepeat: true)
+        assert(repeatEvent == .ignored, "Autorepeat keyDown must be ignored during recording")
+
+        // 7. >4 keys fails with .tooManyKeys(max: 4) and stays in recording mode
+        _ = recorder.handleKeyDown(keyCode: TriggerKey.keyA.keyCode, flagsRawValue: 0)
+        _ = recorder.handleKeyDown(keyCode: 0x0B, flagsRawValue: 0) // B
+        _ = recorder.handleKeyDown(keyCode: 0x08, flagsRawValue: 0) // C
+        _ = recorder.handleKeyDown(keyCode: 0x02, flagsRawValue: 0) // D
+        _ = recorder.handleKeyDown(keyCode: 0x0E, flagsRawValue: 0) // E
+        _ = recorder.handleKeyUp(keyCode: TriggerKey.keyA.keyCode, flagsRawValue: 0)
+        _ = recorder.handleKeyUp(keyCode: 0x0B, flagsRawValue: 0)
+        _ = recorder.handleKeyUp(keyCode: 0x08, flagsRawValue: 0)
+        _ = recorder.handleKeyUp(keyCode: 0x02, flagsRawValue: 0)
+        let fiveKeyResult = recorder.handleKeyUp(keyCode: 0x0E, flagsRawValue: 0)
+        if case .invalid(.tooManyKeys(let max)) = fiveKeyResult {
+            assert(max == 4 && recorder.isRecording, ">4 keys must fail with .tooManyKeys(max: 4) and keep recording")
+        } else {
+            assertionFailure("Expected .invalid(.tooManyKeys(4)), got \(fiveKeyResult)")
+        }
+
+        // 8. Stuck non-modifier key (missed keyUp) is pruned via isKeyDown predicate so Esc still cancels
+        recorder.start(distinguishLeftRight: false)
+        _ = recorder.handleKeyDown(keyCode: TriggerKey.keyA.keyCode, flagsRawValue: 0)
+        let escWithPrune = recorder.handleKeyDown(
+            keyCode: TriggerKey.escape.keyCode,
+            flagsRawValue: 0,
+            isKeyDown: { _ in false }
+        )
+        assert(escWithPrune == .cancelled && !recorder.isRecording, "Esc must cancel recording when stale non-modifier keys are pruned")
+
+        // 9. Ctrl + Esc must NOT cancel on press; releasing both must fail with .invalid(.reservedCombo)
+        recorder.start(distinguishLeftRight: false)
+        _ = recorder.handleFlagsChanged(keyCode: TriggerKey.leftControl.keyCode, flagsRawValue: ModifierFlagsMask.control | ModifierFlagsMask.deviceLeftControl)
+        let ctrlEscDown = recorder.handleKeyDown(keyCode: TriggerKey.escape.keyCode, flagsRawValue: ModifierFlagsMask.control | ModifierFlagsMask.deviceLeftControl)
+        assert(ctrlEscDown != .cancelled && recorder.isRecording, "Ctrl + Esc press must not immediately cancel recording")
+        _ = recorder.handleKeyUp(keyCode: TriggerKey.escape.keyCode, flagsRawValue: ModifierFlagsMask.control | ModifierFlagsMask.deviceLeftControl)
+        let ctrlEscRelease = recorder.handleFlagsChanged(keyCode: TriggerKey.leftControl.keyCode, flagsRawValue: 0)
+        if case .invalid(.reservedCombo) = ctrlEscRelease {
+            assert(recorder.isRecording, "Ctrl + Esc release must fail with .invalid(.reservedCombo) and keep recording active")
+        } else {
+            assertionFailure("Expected .invalid(.reservedCombo) for Ctrl+Esc, got \(ctrlEscRelease)")
+        }
     }
 
     // MARK: - 11. Config Codable & Invariants
@@ -569,6 +658,32 @@ struct TriggerKeybindTests {
         assert(distOff.activeDisplayString == "⇧", "Agnostic projection must display single ⇧")
         let distBackOn = TriggerKeybindConfig(mode: distOff.mode, customCombo: distOff.customCombo, distinguishLeftRightModifiers: true)
         assert(distBackOn.activeDisplayString == "Left ⇧ + Right ⇧", "Toggling distinguish off and back on must preserve dual L+R modifiers losslessly")
+
+        // Standalone TriggerCombo JSON decoding must deduplicate and sort keys
+        let unsortedComboJSON = """
+        { "keys": [{ "keyCode": 0 }, { "keyCode": 58 }, { "keyCode": 0 }] }
+        """.data(using: .utf8)!
+        let decodedCombo = try JSONDecoder().decode(TriggerCombo.self, from: unsortedComboJSON)
+        assert(decodedCombo.keys == [TriggerKey.leftOption, TriggerKey.keyA], "Standalone TriggerCombo decode must deduplicate and sort keys")
+
+        // 5-key agnostic JSON (e.g. Left Shift + Right Shift + Opt + Ctrl + A) must normalize to <= 4 keys
+        // so toggling distinguishLeftRightModifiers to true later does NOT wipe the config to .defaultShift.
+        let fiveKeyAgnosticJSON = """
+        {
+            "mode": "custom",
+            "customCombo": { "keys": [{ "keyCode": 56 }, { "keyCode": 60 }, { "keyCode": 58 }, { "keyCode": 59 }, { "keyCode": 0 }] },
+            "distinguishLeftRightModifiers": false
+        }
+        """.data(using: .utf8)!
+        let decodedFiveKey = try JSONDecoder().decode(TriggerKeybindConfig.self, from: fiveKeyAgnosticJSON)
+        assert(decodedFiveKey.isCustomActive, "5-key agnostic JSON with 4 distinct canonical keys must stay active")
+        assert((decodedFiveKey.customCombo?.keys.count ?? 0) <= TriggerCombo.maxKeyCount, "Persisted combo must never exceed 4 physical keys")
+        let toggledDistinguish = TriggerKeybindConfig(
+            mode: decodedFiveKey.mode,
+            customCombo: decodedFiveKey.customCombo,
+            distinguishLeftRightModifiers: true
+        )
+        assert(toggledDistinguish.isCustomActive, "Toggling distinguishLeftRightModifiers to true must keep normalized 4-key combo valid")
 
         // Valid custom combo round-trips through JSON
         let valid = TriggerKeybindConfig(

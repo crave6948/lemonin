@@ -22,7 +22,6 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         if let existingWindow = window {
-            viewModel.refreshAccessibilityStatus()
             existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return

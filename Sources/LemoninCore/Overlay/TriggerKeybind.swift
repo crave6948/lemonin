@@ -195,6 +195,16 @@ public struct TriggerCombo: Codable, Sendable, Equatable {
         self.keys = unique.sorted()
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case keys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedKeys = try container.decode([TriggerKey].self, forKey: .keys)
+        self.init(keys: decodedKeys)
+    }
+
     public var keyCodes: Set<UInt16> {
         Set(keys.map(\.keyCode))
     }
@@ -286,9 +296,16 @@ public enum TriggerComboValidator {
         }
 
         // Block risky system combos regardless of left/right modifier mode.
+        // Note: keyQ (0x0C) corresponds to physical ANSI US-QWERTY Q.
         let canonicalCodes = Set(preservedKeys.map { TriggerKey.canonicalKeyCode($0.keyCode) })
-        if canonicalCodes == [TriggerKey.escape.keyCode] {
-            return .failure(.reservedCombo(reason: "Escape alone cannot be used as a trigger keybind."))
+        if canonicalCodes.contains(TriggerKey.escape.keyCode) {
+            return .failure(.reservedCombo(reason: "Escape is reserved by macOS to cancel drags and key capture."))
+        }
+        if canonicalCodes == [TriggerKey.leftCommand.keyCode] {
+            return .failure(.reservedCombo(reason: "⌘ alone conflicts with macOS drag-to-move semantics."))
+        }
+        if canonicalCodes == [TriggerKey.leftOption.keyCode, TriggerKey.leftCommand.keyCode] {
+            return .failure(.reservedCombo(reason: "⌥ + ⌘ conflicts with macOS drag-to-alias semantics."))
         }
         if canonicalCodes == [TriggerKey.leftCommand.keyCode, TriggerKey.keyQ.keyCode] {
             return .failure(.reservedCombo(reason: "⌘ + Q is reserved by macOS to quit applications."))
@@ -326,10 +343,12 @@ public struct TriggerKeybindConfig: Codable, Sendable, Equatable {
     ) {
         self.distinguishLeftRightModifiers = distinguishLeftRightModifiers
         if let combo = customCombo,
-           case .success = TriggerComboValidator.validate(combo.keys, distinguishLeftRight: distinguishLeftRightModifiers) {
-            // Preserve the recorded physical keys non-destructively so toggling distinguishLeftRightModifiers
-            // back and forth never drops dual-side modifiers (e.g. Left ⇧ + Right ⇧).
-            self.customCombo = TriggerCombo(keys: combo.keys)
+           case .success(let validatedCombo) = TriggerComboValidator.validate(combo.keys, distinguishLeftRight: distinguishLeftRightModifiers) {
+            // Preserve the recorded physical keys non-destructively (up to maxKeyCount) so toggling
+            // distinguishLeftRightModifiers back and forth never drops dual-side modifiers (e.g. Left ⇧ + Right ⇧),
+            // while never persisting >maxKeyCount raw keys that would break when switching to distinguish mode.
+            let rawCombo = TriggerCombo(keys: combo.keys)
+            self.customCombo = rawCombo.keys.count <= TriggerCombo.maxKeyCount ? rawCombo : validatedCombo
             self.mode = mode
         } else {
             self.customCombo = nil
@@ -428,12 +447,18 @@ public struct TriggerKeyMatcher: Sendable {
 
         // Fn (kVK_Function = 63): macOS also sets maskSecondaryFn on F-keys and arrow keys,
         // so only mark Fn down on an explicit flagsChanged for keyCode 63, while always clearing
-        // Fn whenever maskSecondaryFn drops to 0.
+        // Fn whenever maskSecondaryFn drops to 0. If an arrow/F-key keeps maskSecondaryFn == 1
+        // while the user releases physical Fn, toggle Fn off instead of re-inserting it.
         let fnFlagActive = (flagsRawValue & ModifierFlagsMask.function) != 0
         if !fnFlagActive {
             pressedKeyCodes.remove(TriggerKey.function.keyCode)
         } else if changedModifierKeyCode == TriggerKey.function.keyCode {
-            pressedKeyCodes.insert(TriggerKey.function.keyCode)
+            let hasOtherNonModifierHeld = pressedKeyCodes.contains { !TriggerKey.holdableModifierKeyCodes.contains($0) }
+            if pressedKeyCodes.contains(TriggerKey.function.keyCode) && hasOtherNonModifierHeld {
+                pressedKeyCodes.remove(TriggerKey.function.keyCode)
+            } else {
+                pressedKeyCodes.insert(TriggerKey.function.keyCode)
+            }
         }
     }
 
@@ -470,6 +495,31 @@ public struct TriggerKeyMatcher: Sendable {
                 return true
             }
             return isKeyDown(keyCode)
+        }
+    }
+
+    /// Removes tracked modifier keys whose coarse OS flag bit (`shift`, `control`, `option`, `command`, `function`)
+    /// is currently `0`. Never inserts keys, so held left/right modifiers and active `Fn` remain untouched while
+    /// ghost modifiers stuck after Lock Screen, Secure Input, or sleep/wake self-heal cleanly.
+    public mutating func pruneReleasedModifiers(coarseFlagsRawValue: UInt64) {
+        if (coarseFlagsRawValue & ModifierFlagsMask.shift) == 0 {
+            pressedKeyCodes.remove(TriggerKey.leftShift.keyCode)
+            pressedKeyCodes.remove(TriggerKey.rightShift.keyCode)
+        }
+        if (coarseFlagsRawValue & ModifierFlagsMask.control) == 0 {
+            pressedKeyCodes.remove(TriggerKey.leftControl.keyCode)
+            pressedKeyCodes.remove(TriggerKey.rightControl.keyCode)
+        }
+        if (coarseFlagsRawValue & ModifierFlagsMask.option) == 0 {
+            pressedKeyCodes.remove(TriggerKey.leftOption.keyCode)
+            pressedKeyCodes.remove(TriggerKey.rightOption.keyCode)
+        }
+        if (coarseFlagsRawValue & ModifierFlagsMask.command) == 0 {
+            pressedKeyCodes.remove(TriggerKey.leftCommand.keyCode)
+            pressedKeyCodes.remove(TriggerKey.rightCommand.keyCode)
+        }
+        if (coarseFlagsRawValue & ModifierFlagsMask.function) == 0 {
+            pressedKeyCodes.remove(TriggerKey.function.keyCode)
         }
     }
 
@@ -651,7 +701,8 @@ public struct TriggerComboRecorder: Sendable {
     public mutating func handleKeyDown(
         keyCode: UInt16,
         flagsRawValue: UInt64,
-        isAutorepeat: Bool = false
+        isAutorepeat: Bool = false,
+        isKeyDown: ((UInt16) -> Bool)? = nil
     ) -> TriggerRecordEvent {
         guard isRecording else { return .ignored }
         guard !isAutorepeat else { return .ignored }
@@ -660,6 +711,9 @@ public struct TriggerComboRecorder: Sendable {
             return invalidateCurrentChord(with: .unsupportedKey("Caps Lock"))
         }
 
+        if let isKeyDown {
+            matcher.pruneReleasedKeys(isKeyDown: isKeyDown)
+        }
         matcher.reconcileModifiers(flagsRawValue: flagsRawValue)
 
         // Pressing Esc with no other keys held cancels recording.

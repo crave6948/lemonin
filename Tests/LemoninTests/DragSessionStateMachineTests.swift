@@ -46,7 +46,19 @@ public enum DragSessionStateMachineTests {
         sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: false, mouseLocation: initialPoint)
         assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "Should be in draggingWithoutTrigger state")
         assert(!sm.isOverlayActive, "Overlay must remain inactive without Shift")
+        assert(sm.isDragging, "isDragging must be true in draggingWithoutTrigger state")
         assert(sm.currentFileURLs == dummyURLs, "Current file URLs should match")
+
+        // Also verify isDragging across text drag states
+        var textSM = DragSessionStateMachine()
+        textSM.handleDragStarted(payload: .text("hello"), isTriggerActive: false, mouseLocation: initialPoint)
+        assert(textSM.isDragging && !textSM.isOverlayActive, "isDragging must be true in draggingTextWithoutTrigger")
+        textSM.handleTriggerActivated(mouseLocation: initialPoint)
+        assert(textSM.isDragging && textSM.isOverlayActive, "isDragging must be true in activeTextOverlay")
+        textSM.handleDrop(target: .txt)
+        assert(!textSM.isDragging && !textSM.isOverlayActive, "isDragging must be false in convertingText")
+        textSM.finishConverting()
+        assert(!textSM.isDragging && textSM.state == .idle, "isDragging must be false in idle")
     }
 
     private static func testStartDragWithShift() {

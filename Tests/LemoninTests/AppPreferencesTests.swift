@@ -887,6 +887,21 @@ struct AppPreferencesTests {
         let decodedLegacy = try JSONDecoder().decode(AppSettingsSnapshot.self, from: legacyJSON)
         assert(decodedLegacy.triggerKeybindConfig == .defaultShift, "Legacy snapshot without triggerKeybindConfig must default to .defaultShift")
 
+        // Snapshot JSON with unknown/corrupt triggerKeybindConfig mode must fall back to .defaultShift instead of failing decode
+        let corruptTriggerSnapshotJSON = """
+        {
+            "isSoundEffectsEnabled": true,
+            "customOutputFolderPath": null,
+            "saveInSameFolderAsSource": true,
+            "radialMenuStyle": "concentric",
+            "enabledSlices": {},
+            "triggerKeybindConfig": { "mode": "futureUnknownMode", "distinguishLeftRightModifiers": false },
+            "backupTimestamp": 0
+        }
+        """.data(using: .utf8)!
+        let decodedCorruptTrigger = try JSONDecoder().decode(AppSettingsSnapshot.self, from: corruptTriggerSnapshotJSON)
+        assert(decodedCorruptTrigger.triggerKeybindConfig == .defaultShift, "Snapshot with unknown triggerKeybindConfig mode must fall back to .defaultShift")
+
         // Corrupted UserDefaults payload must fall back safely to .defaultShift
         defaults.set(Data("not-json".utf8), forKey: AppPreferences.Key.triggerKeybindConfig)
         assert(prefs.triggerKeybindConfig == .defaultShift, "Corrupted triggerKeybindConfig data must fall back to .defaultShift")

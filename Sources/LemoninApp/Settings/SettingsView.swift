@@ -28,7 +28,11 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
 public final class SettingsViewModel: ObservableObject {
     @Published public var selectedTab: SettingsTab = .general
     @Published public var selectedCategory: SourceCategory = .image
-    @Published public var permissionStatus: TriggerPermissionStatus = GlobalDragMonitor.checkPermissionStatus()
+    @Published public var permissionStatus: TriggerPermissionStatus = TriggerPermissionStatus(
+        isAccessibilityTrusted: AXIsProcessTrusted(),
+        isInputMonitoringGranted: CGPreflightListenEventAccess(),
+        isEventTapAvailable: false
+    )
     @Published public var isShowingAddPipelineSheet: Bool = false
     @Published public var pipelineToEdit: ConversionPipeline? = nil
     @Published public var bannerMessage: String? = nil
@@ -190,7 +194,8 @@ public final class SettingsViewModel: ObservableObject {
             event = keybindRecorder.handleKeyDown(
                 keyCode: keyCode,
                 flagsRawValue: flagsRawValue,
-                isAutorepeat: isAutorepeat
+                isAutorepeat: isAutorepeat,
+                isKeyDown: { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
             )
         case .keyUp:
             event = keybindRecorder.handleKeyUp(keyCode: keyCode, flagsRawValue: flagsRawValue)
@@ -237,6 +242,7 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func chooseCustomFolder() {
+        cancelKeybindRecording()
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -321,6 +327,7 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func chooseAllowedSourceApplication() {
+        cancelKeybindRecording()
         allowedAppsMessage = nil
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -417,6 +424,9 @@ public struct SettingsView: View {
             viewModel.cancelKeybindRecording()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            viewModel.cancelKeybindRecording()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
             viewModel.cancelKeybindRecording()
         }
         .sheet(isPresented: $viewModel.isShowingAddPipelineSheet, onDismiss: {
@@ -656,11 +666,21 @@ public struct SettingsView: View {
                             .font(.caption)
                             .foregroundColor(.primary)
 
-                        Button("Open Permissions") {
-                            viewModel.selectedTab = .permissions
+                        HStack(spacing: 8) {
+                            Button("Open Permissions") {
+                                viewModel.selectedTab = .permissions
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            if config.isCustomActive {
+                                Button("Use Default Shift") {
+                                    viewModel.selectTriggerMode(.defaultShift)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
                 .padding(10)
