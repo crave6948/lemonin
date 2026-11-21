@@ -19,6 +19,7 @@ public final class GlobalDragMonitor {
     private var lastChangeCount: Int
     private var cachedPayload: DragPayload? = nil
     private var isShiftPressed: Bool = false
+    private var dragSourceApplication: NSRunningApplication? = nil
 
     public convenience init(
         conversionEngine: ConversionEngine = ConversionEngine(),
@@ -91,6 +92,7 @@ public final class GlobalDragMonitor {
         }
         cachedPayload = nil
         isShiftPressed = false
+        dragSourceApplication = nil
         stateMachine.cancel()
     }
 
@@ -173,19 +175,9 @@ public final class GlobalDragMonitor {
         dismissOverlay()
     }
 
-    /// Inspects the system drag pasteboard efficiently, checking frontmost app, baseline freshness, and changeCount before reading objects.
+    /// Inspects the system drag pasteboard efficiently, checking baseline freshness, active validated session cache,
+    /// frontmost app (when validating a new drag pasteboard), and changeCount before reading objects.
     public func inspectDraggedPayload() -> DragPayload? {
-        let frontmostBundleID = workspaceManager.frontmostApplicationBundleIdentifier
-        let allowedBundleIDs = preferences.allowedSourceBundleIdentifierSet
-        guard DragSessionStateMachine.isAllowedSourceApplication(
-            bundleIdentifier: frontmostBundleID,
-            allowedBundleIdentifiers: allowedBundleIDs
-        ) else {
-            cachedPayload = nil
-            lastChangeCount = baselineChangeCount
-            return nil
-        }
-
         let pboard = NSPasteboard(name: .drag)
         let currentChangeCount = pboard.changeCount
 
@@ -194,6 +186,30 @@ public final class GlobalDragMonitor {
             baselineChangeCount: baselineChangeCount
         ) else {
             cachedPayload = nil
+            dragSourceApplication = nil
+            lastChangeCount = baselineChangeCount
+            return nil
+        }
+
+        // Preserve an already-validated drag session even if macOS transiently reports
+        // a different or nil frontmostApplication mid-drag (e.g. drag spring-loading).
+        if DragSessionStateMachine.shouldReuseValidatedDragSession(
+            currentChangeCount: currentChangeCount,
+            baselineChangeCount: baselineChangeCount,
+            lastValidatedChangeCount: lastChangeCount,
+            hasCachedPayload: cachedPayload != nil
+        ) {
+            return cachedPayload
+        }
+
+        let frontmostBundleID = workspaceManager.frontmostApplicationBundleIdentifier
+        let allowedBundleIDs = preferences.allowedSourceBundleIdentifierSet
+        guard DragSessionStateMachine.isAllowedSourceApplication(
+            bundleIdentifier: frontmostBundleID,
+            allowedBundleIdentifiers: allowedBundleIDs
+        ) else {
+            cachedPayload = nil
+            dragSourceApplication = nil
             lastChangeCount = baselineChangeCount
             return nil
         }
@@ -204,7 +220,20 @@ public final class GlobalDragMonitor {
 
         lastChangeCount = currentChangeCount
 
+        // Capture source app before pasteboard IPC and verify it matches the validated frontmost bundle ID.
+        let normalizedBundleID = frontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let candidateSourceApp: NSRunningApplication?
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           frontmost.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedBundleID {
+            candidateSourceApp = frontmost
+        } else {
+            candidateSourceApp = nil
+        }
+
         let (evaluated, _) = DragSessionStateMachine.readDragPayload(from: pboard)
+
+        dragSourceApplication = (evaluated != nil) ? candidateSourceApp : nil
 
         cachedPayload = evaluated
         return cachedPayload
@@ -251,6 +280,7 @@ public final class GlobalDragMonitor {
 
         guard !items.isEmpty else { return nil }
 
+        dragTargetView.hostView.viewModel.resetState()
         dragTargetView.hostView.viewModel.radialStyle = preferences.radialMenuStyle
         dragTargetView.hostView.viewModel.subOptionsProvider = DefaultSliceSubOptionsProvider(pipelines: enabledPipelines)
 
@@ -447,7 +477,40 @@ public final class GlobalDragMonitor {
     }
 
     private func dismissOverlay(endingSession: Bool = true) {
-        overlayPanel.dismiss()
+        if endingSession {
+            // Cancel pending dwell timers immediately without clearing hoveredIndex/navigationLevel,
+            // because macOS delivers global leftMouseUp a few ms before DragTargetView.prepareForDragOperation.
+            dragTargetView.hostView.viewModel.cancelDwell()
+            dragTargetView.hostView.viewModel.cancelBackDwell()
+            dragTargetView.hostView.viewModel.cancelPaginationDwell()
+        } else {
+            // Trigger key released mid-drag (no drop pending): ignore further drag hits and reset hover/sub-layer
+            // state immediately so cursor motion or mouse release during fade-out cannot re-arm dwell or trigger a drop.
+            overlayPanel.ignoresMouseEvents = true
+            dragTargetView.hostView.viewModel.clearHover()
+        }
+
+        let wasVisible = overlayPanel.isVisible
+        let appToRestore = wasVisible ? dragSourceApplication : nil
+        if endingSession {
+            dragSourceApplication = nil
+        }
+
+        overlayPanel.dismiss { [weak self] in
+            guard let self,
+                  let appToRestore,
+                  !appToRestore.isTerminated,
+                  NSApp.isActive,
+                  !self.overlayPanel.isVisible,
+                  NSApp.modalWindow == nil,
+                  NSApp.keyWindow == nil else {
+                return
+            }
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: appToRestore)
+            }
+            appToRestore.activate(options: [])
+        }
         if endingSession {
             syncDragSessionBaseline()
         }
