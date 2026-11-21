@@ -64,6 +64,19 @@ public struct DragSessionStateMachine: Sendable {
         currentChangeCount >= 0 && baselineChangeCount >= 0 && currentChangeCount != baselineChangeCount
     }
 
+    /// Returns true when the current drag pasteboard belongs to an already-validated active drag session
+    /// and should be preserved even if `frontmostApplication` transiently changes or becomes `nil` mid-drag.
+    public static func shouldReuseValidatedDragSession(
+        currentChangeCount: Int,
+        baselineChangeCount: Int,
+        lastValidatedChangeCount: Int,
+        hasCachedPayload: Bool
+    ) -> Bool {
+        hasCachedPayload &&
+        isFreshDragPasteboard(currentChangeCount: currentChangeCount, baselineChangeCount: baselineChangeCount) &&
+        currentChangeCount == lastValidatedChangeCount
+    }
+
     /// Keeps only local file URLs whose extension maps to a supported SourceCategory.
     public static func filterConvertibleFileURLs(_ urls: [URL]) -> [URL] {
         urls.filter { $0.isFileURL && SourceCategory.from(url: $0) != .unknown }

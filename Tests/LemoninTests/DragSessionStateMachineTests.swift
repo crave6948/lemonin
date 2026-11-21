@@ -23,6 +23,8 @@ public enum DragSessionStateMachineTests {
         testAllowedSourceApplicationFinderOnly()
         testAllowedSourceApplicationCustomAllowlist()
         testFreshDragPasteboardRequiresChangeCountAdvance()
+        testReuseValidatedDragSessionPreservesActiveDrag()
+        testCancellingDwellTimersPreservesHoverAndNavigationForDrop()
         testFilterConvertibleFileURLsRejectsRemoteWebURLs()
         testEvaluateDragCandidateEndToEnd()
         print("  ✔ DragSessionStateMachineTests passed.")
@@ -392,5 +394,71 @@ public enum DragSessionStateMachineTests {
         assert(sm.state == .draggingWithoutTrigger(fileURLs: [localPNG]), "Precondition: valid drag enters draggingWithoutTrigger")
         sm.handleShiftKeyDown(mouseLocation: .zero, fileURLs: [remotePNG])
         assert(sm.state == .idle && !sm.isOverlayActive, "handleShiftKeyDown from draggingWithoutTrigger with remote URL must reset to .idle")
+    }
+
+    private static func testReuseValidatedDragSessionPreservesActiveDrag() {
+        assert(
+            DragSessionStateMachine.shouldReuseValidatedDragSession(
+                currentChangeCount: 187,
+                baselineChangeCount: 186,
+                lastValidatedChangeCount: 187,
+                hasCachedPayload: true
+            ),
+            "Active drag with matching validated changeCount and cached payload must be preserved"
+        )
+        assert(
+            !DragSessionStateMachine.shouldReuseValidatedDragSession(
+                currentChangeCount: 187,
+                baselineChangeCount: 187,
+                lastValidatedChangeCount: 187,
+                hasCachedPayload: true
+            ),
+            "Stale pasteboard (matching baseline) must not reuse cached session"
+        )
+        assert(
+            !DragSessionStateMachine.shouldReuseValidatedDragSession(
+                currentChangeCount: 188,
+                baselineChangeCount: 186,
+                lastValidatedChangeCount: 187,
+                hasCachedPayload: true
+            ),
+            "New pasteboard changeCount must be re-validated against allowed source apps"
+        )
+        assert(
+            !DragSessionStateMachine.shouldReuseValidatedDragSession(
+                currentChangeCount: 187,
+                baselineChangeCount: 186,
+                lastValidatedChangeCount: 187,
+                hasCachedPayload: false
+            ),
+            "Must not reuse session when cached payload is nil"
+        )
+    }
+
+    private static func testCancellingDwellTimersPreservesHoverAndNavigationForDrop() {
+        let vm = LemonRadialViewModel(dwellDuration: 1.0)
+        let items: [LemonSliceItem] = [.format(.pdf), .format(.png)]
+        let options = [
+            SubSliceOption(id: "sub_pdf_single", displayName: "1/pdf", systemImageName: "doc.badge.plus", action: .separateConvert(.pdf)),
+            SubSliceOption(id: "sub_pdf_merge", displayName: "All/pdf", systemImageName: "doc.on.doc", action: .mergePDF)
+        ]
+
+        vm.hoveredIndex = 0
+        vm.activateSubLayer(parentIndex: 0, parentItem: items[0], options: options)
+        vm.hoveredSubIndex = 1
+
+        // Dismiss cancels dwell timers immediately without clearing hover/navigation state
+        // so DragTargetView.prepareForDragOperation still succeeds milliseconds later.
+        vm.cancelDwell()
+        vm.cancelBackDwell()
+        vm.cancelPaginationDwell()
+
+        assert(vm.hoveredIndex == 0, "Cancelling dwell timers must preserve hoveredIndex for drop completion")
+        assert(vm.hoveredSubIndex == 1, "Cancelling dwell timers must preserve hoveredSubIndex for drop completion")
+        if case .subLayer(let parentIndex, _, let subOptions, _, _) = vm.navigationLevel {
+            assert(parentIndex == 0 && subOptions.count == 2, "Cancelling dwell timers must preserve subLayer navigation state")
+        } else {
+            assertionFailure("Cancelling dwell timers must not reset navigationLevel to .main")
+        }
     }
 }

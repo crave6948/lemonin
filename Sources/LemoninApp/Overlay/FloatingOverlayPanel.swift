@@ -22,6 +22,9 @@ public final class FloatingOverlayPanel: NSPanel {
         self.isReleasedWhenClosed = false
     }
 
+    public override var canBecomeKey: Bool { false }
+    public override var canBecomeMain: Bool { false }
+
     private var presentationSessionID: Int = 0
 
     /// Positions and presents the panel centered at `screenPoint` using a subtle fade-in animation.
