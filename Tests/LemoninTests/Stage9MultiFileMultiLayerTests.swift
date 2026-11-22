@@ -1,17 +1,19 @@
 import Foundation
+import SwiftUI
 import CoreGraphics
 import ImageIO
 import PDFKit
 import AppKit
 import UniformTypeIdentifiers
 import LemoninCore
+import LemoninApp
 
 /// Comprehensive Unit & Integration Test Suite for Stage 9:
-/// Multi-File Batch Conversion & Multi-layer Slices (TC1–TC17).
+/// Multi-File Batch Conversion & Multi-layer Slices (TC1–TC18).
 public struct Stage9MultiFileMultiLayerTests {
 
     public static func runAll() async throws {
-        print("  Running Stage9MultiFileMultiLayerTests (TC1–TC17)...")
+        print("  Running Stage9MultiFileMultiLayerTests (TC1–TC18)...")
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_stage9_\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -36,8 +38,9 @@ public struct Stage9MultiFileMultiLayerTests {
         try await testTC15_PipelinesHubAndPagination(tempDir: tempDir)
         try await testTC16_PaginationDwellLifecycleAndDebounce()
         try await testTC17_BackSliceInitialOverlapGuard()
+        try await testTC18_RadialStylePreviewChoreography()
 
-        print("  ✔ Stage9MultiFileMultiLayerTests passed (17/17 test cases).")
+        print("  ✔ Stage9MultiFileMultiLayerTests passed (18/18 test cases).")
     }
 
     // MARK: - Helpers
@@ -731,5 +734,156 @@ public struct Stage9MultiFileMultiLayerTests {
         assert(vm.navigationLevel == .main, "Re-armed Back dwell must trigger navigateBackToMain() to .main")
 
         print("    TC17: Back Slice Initial Overlap Guard passed.")
+    }
+
+    // MARK: - TC18: Settings Radial Style Preview Choreography & Binding
+    @MainActor
+    private static func testTC18_RadialStylePreviewChoreography() throws {
+        let controller = RadialStylePreviewController()
+        let geometry = controller.geometry
+        let center = RadialStylePreviewController.previewCenter
+        let expectedSubLevel: RadialNavigationLevel = .subLayer(
+            parentIndex: 0,
+            parentItem: .format(.pdf),
+            subOptions: [.pdfSingle, .pdfMerge],
+            pageIndex: 0,
+            totalPages: 1
+        )
+
+        func assertPoint(_ actual: CGPoint, matches expected: CGPoint, label: String) {
+            assert(
+                abs(actual.x - expected.x) < 0.01 && abs(actual.y - expected.y) < 0.01,
+                "\(label): expected \(expected), got \(actual)"
+            )
+        }
+
+        // Step 0: Main layer, parent slice 0 (PDF) hovered
+        controller.applyStep(0)
+        assert(controller.currentStep == 0, "Step must be 0")
+        assert(controller.concentricViewModel.navigationLevel == .main, "Concentric must start on .main")
+        assert(controller.drillDownViewModel.navigationLevel == .main, "Drill-down must start on .main")
+        assert(controller.concentricViewModel.hoveredIndex == 0, "Concentric hoveredIndex must be 0")
+        assert(controller.drillDownViewModel.hoveredIndex == 0, "Drill-down hoveredIndex must be 0")
+        assert(controller.concentricViewModel.hoveredSubIndex == nil, "Concentric hoveredSubIndex must be nil")
+        assert(controller.drillDownViewModel.hoveredSubIndex == nil, "Drill-down hoveredSubIndex must be nil")
+        let expectedStep0Pos = geometry.labelPosition(index: 0, totalCount: 6, center: center)
+        assertPoint(controller.concentricCursorPosition, matches: expectedStep0Pos, label: "Step 0 concentric cursor")
+        assertPoint(controller.drillDownCursorPosition, matches: expectedStep0Pos, label: "Step 0 drill-down cursor")
+
+        // Step 1: Sub-layer activated, hoveredSubIndex nil
+        controller.applyStep(1)
+        assert(controller.currentStep == 1, "Step must be 1")
+        assert(controller.concentricViewModel.navigationLevel == expectedSubLevel, "Concentric must enter subLayer")
+        assert(controller.drillDownViewModel.navigationLevel == expectedSubLevel, "Drill-down must enter subLayer")
+        assert(controller.concentricViewModel.hoveredIndex == 0, "Concentric hoveredIndex must remain 0")
+        assert(controller.drillDownViewModel.hoveredIndex == 0, "Drill-down hoveredIndex must remain 0")
+        assert(controller.concentricViewModel.hoveredSubIndex == nil, "Step 1 concentric hoveredSubIndex must be nil")
+        assert(controller.drillDownViewModel.hoveredSubIndex == nil, "Step 1 drill-down hoveredSubIndex must be nil")
+
+        // Step 2: Hover sub-option 0 (1/pdf)
+        controller.applyStep(2)
+        assert(controller.currentStep == 2, "Step must be 2")
+        assert(controller.concentricViewModel.hoveredSubIndex == 0, "Step 2 concentric hoveredSubIndex must be 0")
+        assert(controller.drillDownViewModel.hoveredSubIndex == 0, "Step 2 drill-down hoveredSubIndex must be 0")
+        assertPoint(
+            controller.concentricCursorPosition,
+            matches: geometry.concentricSubLabelPosition(parentIndex: 0, parentTotalCount: 6, subIndex: 0, subTotalCount: 2, center: center),
+            label: "Step 2 concentric cursor"
+        )
+        assertPoint(
+            controller.drillDownCursorPosition,
+            matches: geometry.labelPosition(index: 0, totalCount: 3, center: center),
+            label: "Step 2 drill-down cursor"
+        )
+
+        // Step 3: Hover sub-option 1 (All/pdf)
+        controller.applyStep(3)
+        assert(controller.currentStep == 3, "Step must be 3")
+        assert(controller.concentricViewModel.hoveredSubIndex == 1, "Step 3 concentric hoveredSubIndex must be 1")
+        assert(controller.drillDownViewModel.hoveredSubIndex == 1, "Step 3 drill-down hoveredSubIndex must be 1")
+        assertPoint(
+            controller.concentricCursorPosition,
+            matches: geometry.concentricSubLabelPosition(parentIndex: 0, parentTotalCount: 6, subIndex: 1, subTotalCount: 2, center: center),
+            label: "Step 3 concentric cursor"
+        )
+        assertPoint(
+            controller.drillDownCursorPosition,
+            matches: geometry.labelPosition(index: 1, totalCount: 3, center: center),
+            label: "Step 3 drill-down cursor"
+        )
+
+        // Step 4: Concentric stays on sub-option 1; Drill-down hovers Back slice (index 2)
+        controller.applyStep(4)
+        assert(controller.currentStep == 4, "Step must be 4")
+        assert(controller.concentricViewModel.hoveredSubIndex == 1, "Step 4 concentric hoveredSubIndex must remain 1")
+        assert(controller.drillDownViewModel.hoveredSubIndex == 2, "Step 4 drill-down hoveredSubIndex must be 2 (Back)")
+        assertPoint(
+            controller.concentricCursorPosition,
+            matches: geometry.concentricSubLabelPosition(parentIndex: 0, parentTotalCount: 6, subIndex: 1, subTotalCount: 2, center: center),
+            label: "Step 4 concentric cursor"
+        )
+        assertPoint(
+            controller.drillDownCursorPosition,
+            matches: geometry.labelPosition(index: 2, totalCount: 3, center: center),
+            label: "Step 4 drill-down cursor"
+        )
+
+        // Wrap-around (5 -> 0, 7 -> 2) and negative (-1 -> 4) step normalization
+        controller.applyStep(5)
+        assert(controller.currentStep == 0, "Step 5 must wrap around to 0")
+        assert(controller.concentricViewModel.navigationLevel == .main, "Wrap to step 0 must reset concentric to .main")
+        assert(controller.drillDownViewModel.navigationLevel == .main, "Wrap to step 0 must reset drill-down to .main")
+        assert(controller.concentricViewModel.hoveredSubIndex == nil, "Wrap to step 0 must clear concentric hoveredSubIndex")
+        assert(controller.drillDownViewModel.hoveredSubIndex == nil, "Wrap to step 0 must clear drill-down hoveredSubIndex")
+
+        controller.applyStep(-1)
+        assert(controller.currentStep == 4, "Step -1 must normalize to 4")
+        assert(controller.drillDownViewModel.hoveredSubIndex == 2, "Step -1 (4) must hover drill-down Back slice")
+
+        controller.applyStep(7)
+        assert(controller.currentStep == 2, "Step 7 must normalize to 2")
+        assert(controller.concentricViewModel.hoveredSubIndex == 0, "Step 7 (2) must hover concentric sub-option 0")
+
+        // Loop lifecycle & zero-duration safety guard
+        assert(controller.isLoopRunning == false, "Loop must not be running initially")
+        controller.startLoop()
+        assert(controller.isLoopRunning == true, "startLoop() must start loopTask")
+        controller.startLoop() // Idempotent second call
+        assert(controller.isLoopRunning == true, "Idempotent startLoop() must keep loop running")
+        controller.stopLoop()
+        assert(controller.isLoopRunning == false, "stopLoop() must cancel and clear loopTask")
+        controller.stopLoop() // Idempotent second call
+        assert(controller.isLoopRunning == false, "Idempotent stopLoop() must keep loop stopped")
+
+        let zeroIntervalController = RadialStylePreviewController(stepDurationNanoseconds: 0)
+        zeroIntervalController.startLoop()
+        assert(zeroIntervalController.isLoopRunning == false, "Zero-interval controller must not start an unyielding spin-loop")
+
+        // Style selection binding check with isolated temp directories
+        let suiteName = "com.lemonin.tests.stage9.tc18.\(UUID().uuidString)"
+        guard let testDefaults = UserDefaults(suiteName: suiteName) else {
+            fatalError("Failed to create isolated UserDefaults suite")
+        }
+        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc18_pipes_\(UUID().uuidString)")
+        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc18_backups_\(UUID().uuidString)")
+        defer {
+            testDefaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: testPipes)
+            try? FileManager.default.removeItem(at: testBackups)
+        }
+
+        let prefs = AppPreferences(defaults: testDefaults, pipelinesDirectoryURL: testPipes, backupsDirectoryURL: testBackups)
+        assert(prefs.radialMenuStyle == .concentric, "Default style must be .concentric")
+        let styleBinding = SwiftUI.Binding<RadialMenuStyle>(
+            get: { prefs.radialMenuStyle },
+            set: { prefs.radialMenuStyle = $0 }
+        )
+        let preview = RadialStyleComparisonPreview(selectedStyle: styleBinding)
+        preview.selectStyle(.drillDown)
+        assert(prefs.radialMenuStyle == .drillDown, "selectStyle(.drillDown) must update preferences.radialMenuStyle to .drillDown")
+        preview.selectStyle(.concentric)
+        assert(prefs.radialMenuStyle == .concentric, "selectStyle(.concentric) must update preferences.radialMenuStyle to .concentric")
+
+        print("    TC18: Settings Radial Style Preview Choreography & Binding passed.")
     }
 }

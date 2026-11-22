@@ -610,16 +610,10 @@ public struct SettingsView: View {
                     Text("Multi-layer Slices Style")
                         .font(.headline)
 
-                    Picker("Interaction Style", selection: Binding(
+                    RadialStyleComparisonPreview(selectedStyle: Binding(
                         get: { preferences.radialMenuStyle },
                         set: { preferences.radialMenuStyle = $0 }
-                    )) {
-                        ForEach(RadialMenuStyle.allCases) { style in
-                            Text(style.displayName).tag(style)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    ))
 
                     Text(preferences.radialMenuStyle.detailDescription)
                         .font(.caption)
