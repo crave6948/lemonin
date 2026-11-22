@@ -30,16 +30,20 @@ public struct TriggerPermissionStatus: Equatable, Sendable {
 /// Monitors global mouse drag events and the configured trigger keybind (default Shift or custom 1–4 key combo)
 /// to present the lemon radial menu overlay above all windows.
 @MainActor
-public final class GlobalDragMonitor {
+public final class GlobalDragMonitor: ObservableObject {
     public static var shared: GlobalDragMonitor?
+    public nonisolated static let accessibilityChangedNotificationName = Notification.Name("com.apple.accessibility.api")
 
     public let overlayPanel: FloatingOverlayPanel
     public let dragTargetView: DragTargetView
     public let conversionEngine: ConversionEngine
     public let preferences: AppPreferences
     public let workspaceManager: any WorkspaceManaging
+    public let permissionProvider: any PermissionProviding
     public private(set) var stateMachine = DragSessionStateMachine()
 
+    @Published public private(set) var permissionStatus: TriggerPermissionStatus
+    public private(set) var isMouseMonitoringActive: Bool = false
     public private(set) var isEventTapActive: Bool = false
     public private(set) var eventTapFailed: Bool = false
     public private(set) var lastEventTapError: String?
@@ -47,6 +51,11 @@ public final class GlobalDragMonitor {
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var accessibilityNotificationObserver: NSObjectProtocol?
+    private var appDidBecomeActiveObserver: NSObjectProtocol?
+    private var pendingPermissionRefreshTask: Task<Void, Never>?
+    private let accessibilityNotificationName: Notification.Name
+    private let accessibilityRefreshDelayNanoseconds: UInt64
     private var eventTap: CFMachPort?
     private var eventTapRunLoopSource: CFRunLoopSource?
     private var preferencesCancellable: AnyCancellable?
@@ -76,13 +85,19 @@ public final class GlobalDragMonitor {
     public convenience init(
         conversionEngine: ConversionEngine = ConversionEngine(),
         preferences: AppPreferences = .shared,
-        workspaceManager: (any WorkspaceManaging)? = nil
+        workspaceManager: (any WorkspaceManaging)? = nil,
+        permissionProvider: (any PermissionProviding)? = nil,
+        accessibilityNotificationName: Notification.Name = GlobalDragMonitor.accessibilityChangedNotificationName,
+        accessibilityRefreshDelayNanoseconds: UInt64 = 350_000_000
     ) {
         self.init(
             overlayPanel: FloatingOverlayPanel(),
             conversionEngine: conversionEngine,
             preferences: preferences,
-            workspaceManager: workspaceManager
+            workspaceManager: workspaceManager,
+            permissionProvider: permissionProvider,
+            accessibilityNotificationName: accessibilityNotificationName,
+            accessibilityRefreshDelayNanoseconds: accessibilityRefreshDelayNanoseconds
         )
     }
 
@@ -90,14 +105,26 @@ public final class GlobalDragMonitor {
         overlayPanel: FloatingOverlayPanel,
         conversionEngine: ConversionEngine = ConversionEngine(),
         preferences: AppPreferences = .shared,
-        workspaceManager: (any WorkspaceManaging)? = nil
+        workspaceManager: (any WorkspaceManaging)? = nil,
+        permissionProvider: (any PermissionProviding)? = nil,
+        accessibilityNotificationName: Notification.Name = GlobalDragMonitor.accessibilityChangedNotificationName,
+        accessibilityRefreshDelayNanoseconds: UInt64 = 350_000_000
     ) {
+        let resolvedPermissionProvider = permissionProvider ?? SystemPermissionProvider.shared
         self.overlayPanel = overlayPanel
         self.conversionEngine = conversionEngine
         self.preferences = preferences
         self.workspaceManager = workspaceManager ?? SystemWorkspaceManager.shared
+        self.permissionProvider = resolvedPermissionProvider
+        self.accessibilityNotificationName = accessibilityNotificationName
+        self.accessibilityRefreshDelayNanoseconds = accessibilityRefreshDelayNanoseconds
         self.dragTargetView = DragTargetView()
         self.cachedTriggerConfig = preferences.triggerKeybindConfig
+        self.permissionStatus = TriggerPermissionStatus(
+            isAccessibilityTrusted: resolvedPermissionProvider.isAccessibilityTrusted,
+            isInputMonitoringGranted: resolvedPermissionProvider.isInputMonitoringGranted,
+            isEventTapAvailable: false
+        )
 
         let initialChangeCount = NSPasteboard(name: .drag).changeCount
         self.baselineChangeCount = initialChangeCount
@@ -119,13 +146,125 @@ public final class GlobalDragMonitor {
         return cachedTriggerConfig
     }
 
-    /// Starts global and local event monitoring (and installs the keyboard `CGEventTap` if custom trigger is active).
+    /// Starts permission observation and, when Accessibility is trusted, global/local event monitoring
+    /// (plus the keyboard `CGEventTap` if custom trigger is active).
     public func start() {
         stop()
         isStarted = true
         cachedTriggerConfig = preferences.triggerKeybindConfig
         syncDragSessionBaseline(resetMatcher: true)
 
+        // Reset tracked key/modifier state across sleep, wake, display-sleep, and session-switch boundaries
+        // where macOS stops delivering flagsChanged/keyUp events to the session event tap.
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let boundaryNotifications: [Notification.Name] = [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification
+        ]
+        workspaceObservers = boundaryNotifications.map { name in
+            workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                let isWake = (name == NSWorkspace.didWakeNotification)
+                Task { @MainActor [weak self] in
+                    self?.resetInputAndSessionStateForSystemBoundary(resyncTap: isWake)
+                }
+            }
+        }
+
+        // Observe system-wide Accessibility TCC changes even while lemonin runs in the background as an accessory app.
+        accessibilityNotificationObserver = DistributedNotificationCenter.default().addObserver(
+            forName: accessibilityNotificationName,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleDebouncedPermissionRefresh()
+            }
+        }
+
+        // Reconcile permission state whenever the app becomes active (e.g. returning from System Settings).
+        appDidBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                _ = self?.refreshPermissionAndTriggerState()
+            }
+        }
+
+        // Observe preference changes on the next main run-loop turn (after defaults have been written),
+        // short-circuiting unrelated preference edits (sound, slices, folder) so we don't churn the event tap.
+        preferencesCancellable = preferences.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let updated = self.preferences.triggerKeybindConfig
+                guard updated != self.cachedTriggerConfig else { return }
+                self.cachedTriggerConfig = updated
+                _ = self.refreshPermissionAndTriggerState()
+            }
+
+        _ = refreshPermissionAndTriggerState()
+    }
+
+    /// Stops monitoring and cleans up registered monitors, observers, tasks, and event taps to prevent memory leaks.
+    public func stop() {
+        isStarted = false
+        pendingPermissionRefreshTask?.cancel()
+        pendingPermissionRefreshTask = nil
+
+        if let observer = accessibilityNotificationObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            accessibilityNotificationObserver = nil
+        }
+        if let observer = appDidBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            appDidBecomeActiveObserver = nil
+        }
+
+        preferencesCancellable?.cancel()
+        preferencesCancellable = nil
+        keybindRecordingHandler = nil
+        keybindRecordingInterruptedHandler = nil
+
+        if !workspaceObservers.isEmpty {
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            for observer in workspaceObservers {
+                workspaceCenter.removeObserver(observer)
+            }
+            workspaceObservers.removeAll()
+        }
+
+        if isHandlingTapEvent {
+            detachAndDeferEventTapInvalidation()
+        } else {
+            teardownEventTap()
+        }
+
+        teardownMouseMonitors()
+        if overlayPanel.isVisible {
+            dismissOverlay(endingSession: true, animated: false)
+        }
+        cachedPayload = nil
+        dragSourceApplication = nil
+        triggerMatcher.reset()
+        suppressedKeyCodes.removeAll()
+        tapDisableReenableTimestamps.removeAll()
+        isTriggerCurrentlyActive = false
+        eventTapFailed = false
+        lastEventTapError = nil
+        stateMachine.cancel()
+    }
+
+    private func installMouseMonitorsIfNeeded() {
+        guard globalMonitor == nil && localMonitor == nil else {
+            isMouseMonitoringActive = true
+            return
+        }
+
+        syncDragSessionBaseline(resetMatcher: true)
         let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .flagsChanged, .leftMouseUp]
 
         // Global monitor for events when other apps are active (Finder, Desktop, etc.).
@@ -157,64 +296,10 @@ public final class GlobalDragMonitor {
             return event
         }
 
-        // Reset tracked key/modifier state across sleep, wake, display-sleep, and session-switch boundaries
-        // where macOS stops delivering flagsChanged/keyUp events to the session event tap.
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
-        let boundaryNotifications: [Notification.Name] = [
-            NSWorkspace.willSleepNotification,
-            NSWorkspace.didWakeNotification,
-            NSWorkspace.screensDidSleepNotification,
-            NSWorkspace.sessionDidResignActiveNotification
-        ]
-        workspaceObservers = boundaryNotifications.map { name in
-            workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                let isWake = (name == NSWorkspace.didWakeNotification)
-                Task { @MainActor [weak self] in
-                    self?.resetInputAndSessionStateForSystemBoundary(resyncTap: isWake)
-                }
-            }
-        }
-
-        // Observe preference changes on the next main run-loop turn (after defaults have been written),
-        // short-circuiting unrelated preference edits (sound, slices, folder) so we don't churn the event tap.
-        preferencesCancellable = preferences.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                let updated = self.preferences.triggerKeybindConfig
-                guard updated != self.cachedTriggerConfig else { return }
-                self.cachedTriggerConfig = updated
-                self.syncEventTapForCurrentState()
-                if self.keybindRecordingHandler == nil {
-                    self.isTriggerCurrentlyActive = self.triggerMatcher.isTriggered(for: self.effectiveTriggerConfig)
-                }
-            }
-
-        syncEventTapForCurrentState()
+        isMouseMonitoringActive = (globalMonitor != nil || localMonitor != nil)
     }
 
-    /// Stops monitoring and cleans up registered monitors and event taps to prevent memory leaks.
-    public func stop() {
-        isStarted = false
-        preferencesCancellable?.cancel()
-        preferencesCancellable = nil
-        keybindRecordingHandler = nil
-        keybindRecordingInterruptedHandler = nil
-
-        if !workspaceObservers.isEmpty {
-            let workspaceCenter = NSWorkspace.shared.notificationCenter
-            for observer in workspaceObservers {
-                workspaceCenter.removeObserver(observer)
-            }
-            workspaceObservers.removeAll()
-        }
-
-        if isHandlingTapEvent {
-            detachAndDeferEventTapInvalidation()
-        } else {
-            teardownEventTap()
-        }
-
+    private func teardownMouseMonitors() {
         if let gm = globalMonitor {
             NSEvent.removeMonitor(gm)
             globalMonitor = nil
@@ -223,15 +308,84 @@ public final class GlobalDragMonitor {
             NSEvent.removeMonitor(lm)
             localMonitor = nil
         }
+        isMouseMonitoringActive = false
+    }
+
+    private func scheduleDebouncedPermissionRefresh() {
+        guard isStarted else { return }
+        // Refresh immediately in case TCC already flipped, then re-check after a short delay because
+        // macOS frequently posts `com.apple.accessibility.api` slightly before `AXIsProcessTrusted()` updates.
+        _ = refreshPermissionAndTriggerState()
+
+        pendingPermissionRefreshTask?.cancel()
+        let delay = accessibilityRefreshDelayNanoseconds
+        pendingPermissionRefreshTask = Task { @MainActor [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay)
+            }
+            guard !Task.isCancelled, let self, self.isStarted else { return }
+            _ = self.refreshPermissionAndTriggerState()
+            self.pendingPermissionRefreshTask = nil
+        }
+    }
+
+    private func teardownActiveMonitoringForUntrustedOrStopped(interruptMessage: String?) {
+        teardownMouseMonitors()
+
+        let interrupted = keybindRecordingInterruptedHandler
+        keybindRecordingHandler = nil
+        keybindRecordingInterruptedHandler = nil
+
+        if isHandlingTapEvent {
+            detachAndDeferEventTapInvalidation {
+                if let interruptMessage {
+                    interrupted?(interruptMessage)
+                }
+            }
+        } else {
+            teardownEventTap()
+            if let interruptMessage {
+                interrupted?(interruptMessage)
+            }
+        }
+
+        if stateMachine.isOverlayActive || stateMachine.isDragging || overlayPanel.isVisible {
+            stateMachine.cancel()
+            dismissOverlay(endingSession: true, animated: false)
+        }
+
         cachedPayload = nil
         dragSourceApplication = nil
         triggerMatcher.reset()
         suppressedKeyCodes.removeAll()
-        tapDisableReenableTimestamps.removeAll()
         isTriggerCurrentlyActive = false
-        eventTapFailed = false
-        lastEventTapError = nil
-        stateMachine.cancel()
+    }
+
+    private func reconcileMonitoringState() {
+        guard isStarted else {
+            teardownActiveMonitoringForUntrustedOrStopped(interruptMessage: nil)
+            return
+        }
+
+        guard permissionProvider.isAccessibilityTrusted else {
+            teardownActiveMonitoringForUntrustedOrStopped(
+                interruptMessage: "Accessibility permission is required to record a custom keybind."
+            )
+            if cachedTriggerConfig.isCustomActive {
+                eventTapFailed = true
+                lastEventTapError = "Accessibility permission is required for custom trigger keybinds."
+            } else {
+                eventTapFailed = false
+                lastEventTapError = nil
+            }
+            return
+        }
+
+        installMouseMonitorsIfNeeded()
+        syncEventTapForCurrentState()
+        if keybindRecordingHandler == nil {
+            isTriggerCurrentlyActive = triggerMatcher.isTriggered(for: effectiveTriggerConfig)
+        }
     }
 
     private func resetInputAndSessionStateForSystemBoundary(resyncTap: Bool = false) {
@@ -249,25 +403,44 @@ public final class GlobalDragMonitor {
             keybindRecordingHandler = nil
             keybindRecordingInterruptedHandler = nil
             if isStarted {
-                syncEventTapForCurrentState()
+                _ = refreshPermissionAndTriggerState()
             } else {
                 teardownEventTap()
             }
             interrupted?("Key capture was cancelled when the session became inactive.")
         } else if resyncTap && isStarted {
-            syncEventTapForCurrentState()
+            _ = refreshPermissionAndTriggerState()
         }
     }
 
-    /// Re-evaluates trigger preferences and retries creating the keyboard event tap if needed
+    /// Re-evaluates Accessibility/Input Monitoring permissions, reconciles mouse monitors and `CGEventTap`,
+    /// and publishes the latest `TriggerPermissionStatus`.
+    @discardableResult
+    public func refreshPermissionAndTriggerState(forceTapProbe: Bool = true) -> TriggerPermissionStatus {
+        cachedTriggerConfig = preferences.triggerKeybindConfig
+        if isStarted {
+            reconcileMonitoringState()
+        } else if !permissionProvider.isAccessibilityTrusted {
+            teardownActiveMonitoringForUntrustedOrStopped(
+                interruptMessage: "Accessibility permission is required to record a custom keybind."
+            )
+        }
+
+        let updated = Self.checkPermissionStatus(
+            activeMonitor: self,
+            permissionProvider: permissionProvider,
+            previousStatus: forceTapProbe ? nil : permissionStatus
+        )
+        if updated != permissionStatus {
+            permissionStatus = updated
+        }
+        return updated
+    }
+
+    /// Re-evaluates trigger preferences and reconciles monitoring/tap state
     /// (for example after the user grants or revokes permissions in System Settings).
     public func refreshTriggerMonitoring() {
-        cachedTriggerConfig = preferences.triggerKeybindConfig
-        guard isStarted else { return }
-        syncEventTapForCurrentState()
-        if keybindRecordingHandler == nil {
-            isTriggerCurrentlyActive = triggerMatcher.isTriggered(for: effectiveTriggerConfig)
-        }
+        _ = refreshPermissionAndTriggerState()
     }
 
     /// Enters keybind recording mode using the shared `CGEventTap`, swallowing all keyboard events
@@ -278,8 +451,8 @@ public final class GlobalDragMonitor {
         handler: @escaping @MainActor (CGEventType, UInt16, UInt64, Bool) -> Void,
         onInterrupted: (@MainActor (String?) -> Void)? = nil
     ) -> Bool {
-        guard AXIsProcessTrusted() else {
-            teardownEventTap()
+        guard permissionProvider.isAccessibilityTrusted else {
+            _ = refreshPermissionAndTriggerState()
             eventTapFailed = true
             lastEventTapError = "Accessibility permission is required to record a custom keybind."
             return false
@@ -296,8 +469,12 @@ public final class GlobalDragMonitor {
         keybindRecordingInterruptedHandler = onInterrupted
         let ready = ensureEventTapInstalled()
         if !ready {
+            let failureError = lastEventTapError
             keybindRecordingHandler = nil
             keybindRecordingInterruptedHandler = nil
+            _ = refreshPermissionAndTriggerState()
+            eventTapFailed = true
+            lastEventTapError = failureError
         }
         return ready
     }
@@ -317,13 +494,13 @@ public final class GlobalDragMonitor {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 if self.isStarted {
-                    self.syncEventTapForCurrentState()
+                    _ = self.refreshPermissionAndTriggerState()
                 } else if self.keybindRecordingHandler == nil {
                     self.teardownEventTap()
                 }
             }
         } else if isStarted {
-            syncEventTapForCurrentState()
+            _ = refreshPermissionAndTriggerState()
         } else {
             teardownEventTap()
         }
@@ -333,10 +510,15 @@ public final class GlobalDragMonitor {
 
     /// Checks Accessibility, Input Monitoring, and whether a keyboard `.defaultTap` can currently be created.
     /// Does not prompt the user for permissions.
-    public static func checkPermissionStatus(activeMonitor: GlobalDragMonitor? = nil) -> TriggerPermissionStatus {
-        let isAX = AXIsProcessTrusted()
-        let isInputMonitoring = CGPreflightListenEventAccess()
+    public static func checkPermissionStatus(
+        activeMonitor: GlobalDragMonitor? = nil,
+        permissionProvider: (any PermissionProviding)? = nil,
+        previousStatus: TriggerPermissionStatus? = nil
+    ) -> TriggerPermissionStatus {
         let monitor = activeMonitor ?? shared
+        let provider = permissionProvider ?? monitor?.permissionProvider ?? SystemPermissionProvider.shared
+        let isAX = provider.isAccessibilityTrusted
+        let isInputMonitoring = provider.isInputMonitoringGranted
 
         guard isAX else {
             return TriggerPermissionStatus(
@@ -355,34 +537,19 @@ public final class GlobalDragMonitor {
             )
         }
 
-        let probeSucceeded = probeKeyboardEventTapAvailability()
+        if let previousStatus,
+           previousStatus.isAccessibilityTrusted,
+           previousStatus.isEventTapAvailable,
+           previousStatus.isInputMonitoringGranted == isInputMonitoring {
+            return previousStatus
+        }
+
+        let probeSucceeded = provider.probeKeyboardEventTapAvailability()
         return TriggerPermissionStatus(
             isAccessibilityTrusted: true,
             isInputMonitoringGranted: isInputMonitoring,
             isEventTapAvailable: probeSucceeded
         )
-    }
-
-    private static let probeTapCallback: CGEventTapCallBack = { _, _, event, _ in
-        Unmanaged.passUnretained(event)
-    }
-
-    private static func probeKeyboardEventTapAvailability() -> Bool {
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: keyboardTapEventMask,
-            callback: probeTapCallback,
-            userInfo: nil
-        ) else {
-            return false
-        }
-        CGEvent.tapEnable(tap: tap, enable: true)
-        let isEnabled = CGEvent.tapIsEnabled(tap: tap)
-        CGEvent.tapEnable(tap: tap, enable: false)
-        CFMachPortInvalidate(tap)
-        return isEnabled
     }
 
     // MARK: - CGEventTap Lifecycle
@@ -402,8 +569,8 @@ public final class GlobalDragMonitor {
     @discardableResult
     private func ensureEventTapInstalled() -> Bool {
         // Always verify live Accessibility trust BEFORE reusing an existing tap so runtime revocation
-        // tears down the tap and falls back cleanly to default Shift.
-        guard AXIsProcessTrusted() else {
+        // tears down the tap cleanly.
+        guard permissionProvider.isAccessibilityTrusted else {
             teardownEventTap()
             eventTapFailed = true
             lastEventTapError = "Accessibility permission is required for custom trigger keybinds."
@@ -564,7 +731,7 @@ public final class GlobalDragMonitor {
             var reenabled = false
             if type == .tapDisabledByTimeout,
                stillNeedsTap,
-               AXIsProcessTrusted(),
+               permissionProvider.isAccessibilityTrusted,
                let tap = failedTap,
                CFMachPortIsValid(tap) {
                 let now = ProcessInfo.processInfo.systemUptime
@@ -595,6 +762,13 @@ public final class GlobalDragMonitor {
         }
 
         guard type == .keyDown || type == .keyUp || type == .flagsChanged else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard permissionProvider.isAccessibilityTrusted else {
+            DispatchQueue.main.async { [weak self] in
+                _ = self?.refreshPermissionAndTriggerState()
+            }
             return Unmanaged.passUnretained(event)
         }
 
@@ -666,6 +840,13 @@ public final class GlobalDragMonitor {
     // MARK: - Passive NSEvent Handlers
 
     private func handleEvent(_ event: NSEvent) {
+        guard isStarted, permissionProvider.isAccessibilityTrusted else {
+            if isMouseMonitoringActive || stateMachine.isOverlayActive || stateMachine.isDragging || overlayPanel.isVisible {
+                _ = refreshPermissionAndTriggerState()
+            }
+            return
+        }
+
         switch event.type {
         case .leftMouseDown:
             handleMouseDown(event)
@@ -726,6 +907,7 @@ public final class GlobalDragMonitor {
                 DispatchQueue.main.async { [weak self] in
                     guard let self,
                           self.isStarted,
+                          self.permissionProvider.isAccessibilityTrusted,
                           self.keybindRecordingHandler == nil,
                           self.isTriggerCurrentlyActive,
                           (NSEvent.pressedMouseButtons & 1) != 0,
@@ -737,6 +919,7 @@ public final class GlobalDragMonitor {
                     }
                 }
             } else {
+                guard permissionProvider.isAccessibilityTrusted else { return }
                 let mouseLoc = NSEvent.mouseLocation
                 if let payload = inspectDraggedPayload(),
                    let clampedCenter = presentOverlay(for: payload, at: mouseLoc) {
@@ -875,6 +1058,7 @@ public final class GlobalDragMonitor {
 
     @discardableResult
     private func presentOverlay(for payload: DragPayload, at point: CGPoint) -> CGPoint? {
+        guard permissionProvider.isAccessibilityTrusted else { return nil }
         let availableFormats: [TargetFormat]
         let enabledPipelines: [ConversionPipeline]
 
@@ -1105,7 +1289,7 @@ public final class GlobalDragMonitor {
         }
     }
 
-    private func dismissOverlay(endingSession: Bool = true) {
+    private func dismissOverlay(endingSession: Bool = true, animated: Bool = true) {
         if endingSession {
             // Cancel pending dwell timers immediately without clearing hoveredIndex/navigationLevel,
             // because macOS delivers global leftMouseUp a few ms before DragTargetView.prepareForDragOperation.
@@ -1125,7 +1309,7 @@ public final class GlobalDragMonitor {
             dragSourceApplication = nil
         }
 
-        overlayPanel.dismiss { [weak self] in
+        overlayPanel.dismiss(animated: animated) { [weak self] in
             guard let self,
                   let appToRestore,
                   !appToRestore.isTerminated,

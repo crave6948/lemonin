@@ -1,6 +1,6 @@
 import SwiftUI
 import AppKit
-import ApplicationServices
+import Combine
 import CoreGraphics
 import UniformTypeIdentifiers
 import LemoninCore
@@ -28,11 +28,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
 public final class SettingsViewModel: ObservableObject {
     @Published public var selectedTab: SettingsTab = .general
     @Published public var selectedCategory: SourceCategory = .image
-    @Published public var permissionStatus: TriggerPermissionStatus = TriggerPermissionStatus(
-        isAccessibilityTrusted: AXIsProcessTrusted(),
-        isInputMonitoringGranted: CGPreflightListenEventAccess(),
-        isEventTapAvailable: false
-    )
+    @Published public var permissionStatus: TriggerPermissionStatus
     @Published public var isShowingAddPipelineSheet: Bool = false
     @Published public var pipelineToEdit: ConversionPipeline? = nil
     @Published public var bannerMessage: String? = nil
@@ -44,7 +40,21 @@ public final class SettingsViewModel: ObservableObject {
     @Published public var keybindValidationMessage: String? = nil
 
     public let preferences: AppPreferences
+    public let permissionProvider: any PermissionProviding
+    private let explicitDragMonitor: GlobalDragMonitor?
+    private weak var observedMonitor: GlobalDragMonitor?
+    private var monitorPermissionCancellable: AnyCancellable?
+    private var permissionPollingTask: Task<Void, Never>?
+    private let pollingIntervalNanoseconds: UInt64
     private var keybindRecorder = TriggerComboRecorder()
+
+    private var resolvedDragMonitor: GlobalDragMonitor? {
+        explicitDragMonitor ?? GlobalDragMonitor.shared
+    }
+
+    public var isPermissionPollingActive: Bool {
+        permissionPollingTask != nil
+    }
 
     public var isAccessibilityTrusted: Bool {
         permissionStatus.isAccessibilityTrusted
@@ -58,26 +68,105 @@ public final class SettingsViewModel: ObservableObject {
         permissionStatus.canUseCustomKeybind
     }
 
-    public init(preferences: AppPreferences = .shared) {
+    public init(
+        preferences: AppPreferences = .shared,
+        dragMonitor: GlobalDragMonitor? = nil,
+        permissionProvider: (any PermissionProviding)? = nil,
+        pollingIntervalNanoseconds: UInt64 = 1_000_000_000
+    ) {
+        let resolvedProvider = permissionProvider ?? dragMonitor?.permissionProvider ?? SystemPermissionProvider.shared
         self.preferences = preferences
+        self.explicitDragMonitor = dragMonitor
+        self.permissionProvider = resolvedProvider
+        self.pollingIntervalNanoseconds = pollingIntervalNanoseconds
+        self.permissionStatus = dragMonitor?.permissionStatus ?? TriggerPermissionStatus(
+            isAccessibilityTrusted: resolvedProvider.isAccessibilityTrusted,
+            isInputMonitoringGranted: resolvedProvider.isInputMonitoringGranted,
+            isEventTapAvailable: false
+        )
+        bindToMonitorIfNeeded()
     }
 
-    public func refreshAccessibilityStatus() {
-        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
-        permissionStatus = GlobalDragMonitor.checkPermissionStatus()
-        if !canUseCustomKeybind && isRecordingKeybind {
-            cancelKeybindRecording()
+    isolated deinit {
+        permissionPollingTask?.cancel()
+        permissionPollingTask = nil
+        monitorPermissionCancellable?.cancel()
+        monitorPermissionCancellable = nil
+    }
+
+    private func bindToMonitorIfNeeded() {
+        guard let monitor = resolvedDragMonitor else { return }
+        guard observedMonitor !== monitor else { return }
+        observedMonitor = monitor
+        monitorPermissionCancellable?.cancel()
+        monitorPermissionCancellable = monitor.$permissionStatus
+            .dropFirst()
+            .sink { [weak self] newStatus in
+                guard let self else { return }
+                self.applyPermissionStatus(newStatus, deferRecordingCancel: true)
+            }
+    }
+
+    private func applyPermissionStatus(_ updated: TriggerPermissionStatus, deferRecordingCancel: Bool = false) {
+        if updated != permissionStatus {
+            permissionStatus = updated
+        }
+        if !updated.canUseCustomKeybind && isRecordingKeybind {
+            if deferRecordingCancel {
+                // Defer cancelling recording out of Combine's `@Published` willSet callback
+                // so `endKeybindRecording()` never re-enters `refreshPermissionAndTriggerState()` mid-publish.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.canUseCustomKeybind, self.isRecordingKeybind else { return }
+                    self.cancelKeybindRecording()
+                }
+            } else {
+                cancelKeybindRecording()
+            }
         }
     }
 
+    public func refreshAccessibilityStatus(forceTapProbe: Bool = true) {
+        bindToMonitorIfNeeded()
+        let updated: TriggerPermissionStatus
+        if let monitor = resolvedDragMonitor {
+            updated = monitor.refreshPermissionAndTriggerState(forceTapProbe: forceTapProbe)
+        } else {
+            updated = GlobalDragMonitor.checkPermissionStatus(
+                activeMonitor: nil,
+                permissionProvider: permissionProvider,
+                previousStatus: forceTapProbe ? nil : permissionStatus
+            )
+        }
+        applyPermissionStatus(updated)
+    }
+
+    public func startPermissionPolling() {
+        bindToMonitorIfNeeded()
+        guard permissionPollingTask == nil else { return }
+        let interval = pollingIntervalNanoseconds
+        permissionPollingTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                if interval > 0 {
+                    try? await Task.sleep(nanoseconds: interval)
+                }
+                guard !Task.isCancelled, let self else { break }
+                self.refreshAccessibilityStatus(forceTapProbe: false)
+            }
+        }
+    }
+
+    public func stopPermissionPolling() {
+        permissionPollingTask?.cancel()
+        permissionPollingTask = nil
+    }
+
     public func requestAccessibility() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        _ = permissionProvider.requestAccessibilityPrompt()
         refreshAccessibilityStatus()
     }
 
     public func requestInputMonitoring() {
-        _ = CGRequestListenEventAccess()
+        _ = permissionProvider.requestInputMonitoring()
         refreshAccessibilityStatus()
     }
 
@@ -103,7 +192,7 @@ public final class SettingsViewModel: ObservableObject {
             var config = preferences.triggerKeybindConfig
             config.mode = .defaultShift
             preferences.triggerKeybindConfig = config
-            GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+            _ = resolvedDragMonitor?.refreshPermissionAndTriggerState()
 
         case .custom:
             refreshAccessibilityStatus()
@@ -115,7 +204,7 @@ public final class SettingsViewModel: ObservableObject {
             if config.customCombo != nil {
                 config.mode = .custom
                 preferences.triggerKeybindConfig = config
-                GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+                _ = resolvedDragMonitor?.refreshPermissionAndTriggerState()
             } else {
                 startKeybindRecording()
             }
@@ -128,7 +217,7 @@ public final class SettingsViewModel: ObservableObject {
         var config = preferences.triggerKeybindConfig
         config.distinguishLeftRightModifiers = distinguish
         preferences.triggerKeybindConfig = config
-        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+        _ = resolvedDragMonitor?.refreshPermissionAndTriggerState()
     }
 
     public func startKeybindRecording() {
@@ -143,7 +232,7 @@ public final class SettingsViewModel: ObservableObject {
         recordingPreviewChips = []
         keybindValidationMessage = nil
 
-        guard let monitor = GlobalDragMonitor.shared else {
+        guard let monitor = resolvedDragMonitor else {
             keybindRecorder.cancel()
             keybindValidationMessage = "Keyboard monitor is not active."
             return
@@ -166,10 +255,11 @@ public final class SettingsViewModel: ObservableObject {
         if started {
             isRecordingKeybind = true
         } else {
+            let tapError = monitor.lastEventTapError
             keybindRecorder.cancel()
             isRecordingKeybind = false
             refreshAccessibilityStatus()
-            keybindValidationMessage = monitor.lastEventTapError ?? "Unable to capture keystrokes. Check permissions in the Permissions tab."
+            keybindValidationMessage = tapError ?? "Unable to capture keystrokes. Check permissions in the Permissions tab."
         }
     }
 
@@ -179,7 +269,7 @@ public final class SettingsViewModel: ObservableObject {
         isRecordingKeybind = false
         recordingPreviewChips = []
         keybindValidationMessage = nil
-        GlobalDragMonitor.shared?.endKeybindRecording()
+        resolvedDragMonitor?.endKeybindRecording()
     }
 
     private func handleRecordedEvent(
@@ -220,13 +310,13 @@ public final class SettingsViewModel: ObservableObject {
                 customCombo: combo,
                 distinguishLeftRightModifiers: distinguish
             )
-            GlobalDragMonitor.shared?.endKeybindRecording()
+            resolvedDragMonitor?.endKeybindRecording()
 
         case .cancelled:
             isRecordingKeybind = false
             recordingPreviewChips = []
             keybindValidationMessage = nil
-            GlobalDragMonitor.shared?.endKeybindRecording()
+            resolvedDragMonitor?.endKeybindRecording()
 
         case .invalid(let error):
             recordingPreviewChips = []
@@ -415,13 +505,21 @@ public struct SettingsView: View {
         .frame(width: 500, height: 460)
         .onAppear {
             viewModel.refreshAccessibilityStatus()
+            viewModel.startPermissionPolling()
             viewModel.allowedAppsMessage = nil
         }
         .onDisappear {
+            viewModel.stopPermissionPolling()
             viewModel.cancelKeybindRecording()
         }
-        .onChange(of: viewModel.selectedTab) { _ in
+        .onChange(of: viewModel.selectedTab) { newTab in
             viewModel.cancelKeybindRecording()
+            if newTab == .permissions || newTab == .general {
+                viewModel.refreshAccessibilityStatus()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            viewModel.refreshAccessibilityStatus()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             viewModel.cancelKeybindRecording()
@@ -794,7 +892,7 @@ public struct SettingsView: View {
 
     private var permissionLockMessage: String {
         if !viewModel.isAccessibilityTrusted {
-            return "Accessibility permission is required before setting a custom keybind. lemonin stays on default Shift until granted."
+            return "Accessibility permission is required for drag detection and trigger keybinds."
         }
         return "Keyboard event tap permission is not granted (check Input Monitoring or re-enable Accessibility). lemonin stays on default Shift until granted."
     }
@@ -1150,8 +1248,8 @@ public struct SettingsView: View {
 
                             Text(
                                 !viewModel.isAccessibilityTrusted
-                                    ? "Custom trigger keybinds are disabled until Accessibility permission is granted."
-                                    : "Keyboard event tap could not be created. Grant Input Monitoring permission (or toggle lemonin off and on in Accessibility after updating) and click Refresh Status. lemonin will stay on default Shift until granted."
+                                    ? "Drag detection and trigger keybinds are disabled until Accessibility permission is granted."
+                                    : "Keyboard event tap could not be created. Grant Input Monitoring permission (or toggle lemonin off and on in Accessibility after updating; macOS may require relaunching lemonin for Input Monitoring). lemonin will stay on default Shift until granted."
                             )
                             .font(.caption)
                             .foregroundColor(.primary)
