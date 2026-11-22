@@ -9,7 +9,7 @@ let package = Package(
     products: [
         .executable(
             name: "lemonin",
-            targets: ["LemoninApp"]
+            targets: ["LemoninLauncher"]
         ),
         .executable(
             name: "LemoninTestRunner",
@@ -22,14 +22,19 @@ let package = Package(
             name: "LemoninCore",
             path: "Sources/LemoninCore"
         ),
-        .executableTarget(
+        .target(
             name: "LemoninApp",
             dependencies: ["LemoninCore"],
             path: "Sources/LemoninApp"
         ),
         .executableTarget(
+            name: "LemoninLauncher",
+            dependencies: ["LemoninApp", "LemoninCore"],
+            path: "Sources/LemoninLauncher"
+        ),
+        .executableTarget(
             name: "LemoninTestRunner",
-            dependencies: ["LemoninCore"],
+            dependencies: ["LemoninCore", "LemoninApp"],
             path: "Tests/LemoninTests"
         )
     ]

@@ -21,6 +21,9 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             viewModel.selectedTab = tab
         }
 
+        viewModel.refreshAccessibilityStatus()
+        viewModel.startPermissionPolling()
+
         if let existingWindow = window {
             existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -48,7 +51,8 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        // Ensure any in-progress keybind recording and UI state are safely terminated when the window closes.
+        // Ensure any in-progress keybind recording, polling, and UI state are safely terminated when the window closes.
+        viewModel.stopPermissionPolling()
         viewModel.cancelKeybindRecording()
         // Retain controller reference, window is kept for fast re-opening
     }

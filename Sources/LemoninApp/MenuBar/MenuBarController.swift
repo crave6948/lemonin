@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import ApplicationServices
 import LemoninCore
 
 /// Manages the system menu bar companion icon and context menu for lemonin.
@@ -14,9 +13,15 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     public var clipboardConverter: ClipboardConverter
     public let historyManager: ConversionHistoryManager
     public let workspaceManager: WorkspaceManaging
+    public let permissionProvider: any PermissionProviding
+    private weak var explicitDragMonitor: GlobalDragMonitor?
 
     private var launchAtLoginItem: NSMenuItem?
     public private(set) var isRepeatingConversion: Bool = false
+
+    private var resolvedDragMonitor: GlobalDragMonitor? {
+        explicitDragMonitor ?? GlobalDragMonitor.shared
+    }
 
     /// Backward-compatible property returning the most recent conversion item.
     public var lastConversion: (sourceName: String, outputURL: URL)? {
@@ -29,7 +34,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         clipboardConverter: ClipboardConverter? = nil,
         historyManager: ConversionHistoryManager? = nil,
         workspaceManager: WorkspaceManaging? = nil,
-        conversionEngine: ConversionEngine? = nil
+        conversionEngine: ConversionEngine? = nil,
+        dragMonitor: GlobalDragMonitor? = nil,
+        permissionProvider: (any PermissionProviding)? = nil
     ) {
         let resolvedEngine = conversionEngine ?? clipboardConverter?.engine ?? ConversionEngine()
         self.preferences = preferences
@@ -37,6 +44,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         self.clipboardConverter = clipboardConverter ?? ClipboardConverter(engine: resolvedEngine, preferences: preferences)
         self.historyManager = historyManager ?? ConversionHistoryManager.shared
         self.workspaceManager = workspaceManager ?? SystemWorkspaceManager.shared
+        self.explicitDragMonitor = dragMonitor
+        self.permissionProvider = permissionProvider ?? dragMonitor?.permissionProvider ?? SystemPermissionProvider.shared
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
@@ -65,9 +74,15 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         menu.removeAllItems()
 
         // 1. Accessibility & Trigger Status Header
-        let isTrusted = AXIsProcessTrusted()
-        let effectiveConfig = GlobalDragMonitor.shared?.effectiveTriggerConfig ?? preferences.triggerKeybindConfig
-        let customTapFailed = preferences.triggerKeybindConfig.isCustomActive && (GlobalDragMonitor.shared?.eventTapFailed == true)
+        let monitor = resolvedDragMonitor
+        let permissionStatus = monitor?.permissionStatus ?? GlobalDragMonitor.checkPermissionStatus(
+            activeMonitor: monitor,
+            permissionProvider: permissionProvider
+        )
+        let isTrusted = permissionStatus.isAccessibilityTrusted
+        let effectiveConfig = monitor?.effectiveTriggerConfig ?? preferences.triggerKeybindConfig
+        let customTapFailed = preferences.triggerKeybindConfig.isCustomActive
+            && (!permissionStatus.canUseCustomKeybind || monitor?.eventTapFailed == true)
         let statusTitle: String
         let statusAction: Selector?
         if !isTrusted {
@@ -296,7 +311,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - NSMenuDelegate
 
     public func menuWillOpen(_ menu: NSMenu) {
-        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+        _ = resolvedDragMonitor?.refreshPermissionAndTriggerState()
         rebuildMenuItems(menu)
     }
 
@@ -389,15 +404,15 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func requestAccessibilityAction() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        let trusted = AXIsProcessTrustedWithOptions(options)
+        let trusted = permissionProvider.requestAccessibilityPrompt()
+        _ = resolvedDragMonitor?.refreshPermissionAndTriggerState()
         if !trusted {
             openAccessibilitySettings()
         }
     }
 
     @objc private func openCustomKeybindPermissionsAction() {
-        GlobalDragMonitor.shared?.refreshTriggerMonitoring()
+        _ = resolvedDragMonitor?.refreshPermissionAndTriggerState()
         SettingsWindowController.shared.showWindow(tab: .permissions)
     }
 
