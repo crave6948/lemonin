@@ -32,8 +32,9 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         self.defaults = defaults
 
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        self.pipelinesDirectoryURL = pipelinesDirectoryURL ?? appSupport.appendingPathComponent("Lemonin/Pipelines", isDirectory: true)
-        self.backupsDirectoryURL = backupsDirectoryURL ?? appSupport.appendingPathComponent("Lemonin/Backups", isDirectory: true)
+        let folderName = AppIdentity.applicationSupportFolderName
+        self.pipelinesDirectoryURL = pipelinesDirectoryURL ?? appSupport.appendingPathComponent("\(folderName)/Pipelines", isDirectory: true)
+        self.backupsDirectoryURL = backupsDirectoryURL ?? appSupport.appendingPathComponent("\(folderName)/Backups", isDirectory: true)
 
         self.loadPipelinesFromDisk()
     }

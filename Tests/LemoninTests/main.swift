@@ -54,6 +54,10 @@ final class LemoninTestRunner {
             try TriggerKeybindTests.runAll()
         }
 
+        runSuite("AppIdentity") {
+            try AppIdentityTests.runAll()
+        }
+
         runSuite("AppPreferences") {
             try AppPreferencesTests.runAll()
         }

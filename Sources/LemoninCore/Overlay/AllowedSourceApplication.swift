@@ -36,7 +36,7 @@ public enum AllowedSourceAppSelectionResult: Sendable, Equatable {
 
 /// Pure helpers for statically inspecting `.app` bundles, validating selections, and resolving UI metadata.
 public enum AllowedSourceAppHelper {
-    public static let lemoninBundleIdentifier = "com.arako.lemonin"
+    public static let lemoninBundleIdentifier = AppIdentity.productionBundleIdentifier
 
     /// Extracts a valid non-empty `CFBundleIdentifier` from an `.app` bundle URL.
     /// Resolves symlinks and reads `Info.plist` statically via `Bundle(url:)` without executing the app.
@@ -116,7 +116,7 @@ public enum AllowedSourceAppHelper {
 
         let normalizedID = bundleID.lowercased()
         let selfID = selfBundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalizedID == lemoninBundleIdentifier || (selfID != nil && !selfID!.isEmpty && normalizedID == selfID) {
+        if AppIdentity.isKnownLemoninBundleIdentifier(normalizedID) || (selfID != nil && !selfID!.isEmpty && normalizedID == selfID) {
             return .selfApplicationRejected
         }
 

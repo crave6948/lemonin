@@ -58,11 +58,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         button.image = Self.createLemonIcon()
         button.imagePosition = .imageOnly
-        button.toolTip = "lemonin - Drag & Drop Converter"
+        button.toolTip = "\(AppIdentity.displayName) - Drag & Drop Converter"
     }
 
     private func setupMenu() {
-        let menu = NSMenu(title: "lemonin")
+        let menu = NSMenu(title: AppIdentity.displayName)
         menu.delegate = self
         statusItem.menu = menu
         rebuildMenuItems(menu)
@@ -244,7 +244,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(NSMenuItem.separator())
 
         // 7. Quit
-        let quitItem = NSMenuItem(title: "Quit lemonin", action: #selector(quitAction), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit \(AppIdentity.displayName)", action: #selector(quitAction), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
     }
@@ -556,11 +556,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Template Icon Generator
 
-    public static func createLemonIcon() -> NSImage {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: false) { rect in
+    public static func createLemonIcon(isTestBuild: Bool = AppIdentity.isTestBuild) -> NSImage {
+        let size = NSSize(width: isTestBuild ? 26 : 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            
+
             context.setLineWidth(1.4)
             context.setStrokeColor(NSColor.black.cgColor)
             context.setFillColor(NSColor.black.cgColor)
@@ -582,6 +582,24 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             context.move(to: CGPoint(x: 5.5, y: 9.0))
             context.addLine(to: CGPoint(x: 12.5, y: 9.0))
             context.strokePath()
+
+            if isTestBuild {
+                // Distinct "T" badge on the right for the isolated Lemonin Test app
+                let badgeRect = CGRect(x: 17.5, y: 4.0, width: 8.0, height: 10.0)
+                let badgePath = CGPath(roundedRect: badgeRect, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil)
+                context.setLineWidth(1.2)
+                context.addPath(badgePath)
+                context.strokePath()
+
+                context.setLineWidth(1.3)
+                // Horizontal top bar of "T"
+                context.move(to: CGPoint(x: 19.3, y: 11.4))
+                context.addLine(to: CGPoint(x: 23.7, y: 11.4))
+                // Vertical stem of "T"
+                context.move(to: CGPoint(x: 21.5, y: 11.4))
+                context.addLine(to: CGPoint(x: 21.5, y: 6.4))
+                context.strokePath()
+            }
 
             return true
         }

@@ -4,9 +4,36 @@ import CoreGraphics
 import Foundation
 
 // scripts/generate_icon.swift
-// Generates native macOS AppIcon.icns for lemonin using CoreGraphics and iconutil.
+// Generates native macOS AppIcon.icns (production) or AppIconTest.icns (--test) using CoreGraphics and iconutil.
 
-func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
+enum IconVariant {
+    case production
+    case test
+
+    var outputFilename: String {
+        switch self {
+        case .production: return "AppIcon.icns"
+        case .test: return "AppIconTest.icns"
+        }
+    }
+
+    var iconsetDirName: String {
+        switch self {
+        case .production: return "AppIcon.iconset"
+        case .test: return "AppIconTest.iconset"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .production: return "Lemonin"
+        case .test: return "Lemonin Test"
+        }
+    }
+}
+
+func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) -> NSImage {
+    let isTest = (variant == .test)
     let image = NSImage(size: NSSize(width: size, height: size))
     image.lockFocus()
 
@@ -30,9 +57,11 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
 
     // Shadow
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.02), blur: size * 0.05, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.22))
+    ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.02), blur: size * 0.05, color: CGColor(red: 0, green: 0, blue: 0, alpha: isTest ? 0.34 : 0.22))
     ctx.addPath(squirclePath)
-    ctx.setFillColor(CGColor(red: 1.0, green: 0.98, blue: 0.92, alpha: 1.0))
+    ctx.setFillColor(isTest
+        ? CGColor(red: 0.11, green: 0.16, blue: 0.20, alpha: 1.0)
+        : CGColor(red: 1.0, green: 0.98, blue: 0.92, alpha: 1.0))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -41,12 +70,17 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
     ctx.addPath(squirclePath)
     ctx.clip()
 
-    // Container Background Gradient: warm cream to soft sunny glow
+    // Container Background Gradient
     let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let bgColors = [
-        CGColor(red: 1.0, green: 0.99, blue: 0.95, alpha: 1.0),
-        CGColor(red: 1.0, green: 0.94, blue: 0.82, alpha: 1.0)
-    ] as CFArray
+    let bgColors: CFArray = isTest
+        ? [
+            CGColor(red: 0.15, green: 0.23, blue: 0.27, alpha: 1.0),
+            CGColor(red: 0.07, green: 0.11, blue: 0.14, alpha: 1.0)
+        ] as CFArray
+        : [
+            CGColor(red: 1.0, green: 0.99, blue: 0.95, alpha: 1.0),
+            CGColor(red: 1.0, green: 0.94, blue: 0.82, alpha: 1.0)
+        ] as CFArray
     let bgLocations: [CGFloat] = [0.0, 1.0]
     if let bgGradient = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: bgLocations) {
         ctx.drawLinearGradient(bgGradient, start: CGPoint(x: containerRect.midX, y: containerRect.maxY), end: CGPoint(x: containerRect.midX, y: containerRect.minY), options: [])
@@ -54,23 +88,24 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
 
     // Subtle container border
     ctx.addPath(squirclePath)
-    ctx.setLineWidth(size * (2.0 / 1024.0))
-    ctx.setStrokeColor(CGColor(red: 0.9, green: 0.85, blue: 0.7, alpha: 0.6))
+    ctx.setLineWidth(size * (isTest ? 4.0 : 2.0) / 1024.0)
+    ctx.setStrokeColor(isTest
+        ? CGColor(red: 0.45, green: 0.90, blue: 0.30, alpha: 0.45)
+        : CGColor(red: 0.9, green: 0.85, blue: 0.7, alpha: 0.6))
     ctx.strokePath()
 
     ctx.restoreGState() // unclip container
 
-    // 2. Draw Lemon Slice & Leaves
-    // Center point of the lemon
-    let center = CGPoint(x: containerRect.midX, y: containerRect.midY - (size * 0.015))
-    let lemonRadius: CGFloat = containerRect.width * 0.36
+    // 2. Draw Citrus Slice & Leaves
+    let center = CGPoint(x: containerRect.midX, y: containerRect.midY + (isTest ? size * 0.035 : -size * 0.015))
+    let lemonRadius: CGFloat = containerRect.width * (isTest ? 0.34 : 0.36)
 
     ctx.saveGState()
-    // Tilt lemon slightly for dynamic cheerful look (-12 degrees)
+    // Tilt slightly for dynamic cheerful look (-12 degrees)
     ctx.translateBy(x: center.x, y: center.y)
     ctx.rotate(by: -12.0 * .pi / 180.0)
 
-    // --- Draw Fresh Green Leaf ---
+    // --- Draw Leaf ---
     let leafLength: CGFloat = lemonRadius * 0.72
     let leafWidth: CGFloat = lemonRadius * 0.36
     let leafOrigin = CGPoint(x: lemonRadius * 0.45, y: lemonRadius * 0.65)
@@ -86,11 +121,16 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
     leafPath.closeSubpath()
 
     // Leaf shadow
-    ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.01), blur: size * 0.02, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.15))
-    let leafColors = [
-        CGColor(red: 0.28, green: 0.72, blue: 0.25, alpha: 1.0),
-        CGColor(red: 0.18, green: 0.55, blue: 0.18, alpha: 1.0)
-    ] as CFArray
+    ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.01), blur: size * 0.02, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.20))
+    let leafColors: CFArray = isTest
+        ? [
+            CGColor(red: 0.22, green: 0.85, blue: 0.72, alpha: 1.0),
+            CGColor(red: 0.10, green: 0.60, blue: 0.54, alpha: 1.0)
+        ] as CFArray
+        : [
+            CGColor(red: 0.28, green: 0.72, blue: 0.25, alpha: 1.0),
+            CGColor(red: 0.18, green: 0.55, blue: 0.18, alpha: 1.0)
+        ] as CFArray
     if let leafGradient = CGGradient(colorsSpace: colorSpace, colors: leafColors, locations: [0.0, 1.0]) {
         ctx.addPath(leafPath)
         ctx.clip()
@@ -98,18 +138,29 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
     }
     ctx.restoreGState()
 
-    // --- Outer Lemon Peel (Rich Golden Yellow) ---
+    // --- Outer Peel (Golden Yellow for Production, Vibrant Lime for Test) ---
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.025), blur: size * 0.04, color: CGColor(red: 0.85, green: 0.6, blue: 0.1, alpha: 0.35))
+    ctx.setShadow(
+        offset: CGSize(width: 0, height: -size * 0.025),
+        blur: size * 0.04,
+        color: isTest
+            ? CGColor(red: 0.25, green: 0.85, blue: 0.20, alpha: 0.35)
+            : CGColor(red: 0.85, green: 0.6, blue: 0.1, alpha: 0.35)
+    )
 
     let outerCircle = CGMutablePath()
     outerCircle.addArc(center: .zero, radius: lemonRadius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
     ctx.addPath(outerCircle)
 
-    let peelColors = [
-        CGColor(red: 1.0, green: 0.88, blue: 0.15, alpha: 1.0), // bright lemon yellow
-        CGColor(red: 0.96, green: 0.74, blue: 0.08, alpha: 1.0)  // warm golden orange-yellow
-    ] as CFArray
+    let peelColors: CFArray = isTest
+        ? [
+            CGColor(red: 0.62, green: 0.96, blue: 0.22, alpha: 1.0), // bright lime green
+            CGColor(red: 0.24, green: 0.76, blue: 0.16, alpha: 1.0)  // rich lime green
+        ] as CFArray
+        : [
+            CGColor(red: 1.0, green: 0.88, blue: 0.15, alpha: 1.0), // bright lemon yellow
+            CGColor(red: 0.96, green: 0.74, blue: 0.08, alpha: 1.0)  // warm golden orange-yellow
+        ] as CFArray
     if let peelGrad = CGGradient(colorsSpace: colorSpace, colors: peelColors, locations: [0.0, 1.0]) {
         ctx.clip()
         ctx.drawLinearGradient(peelGrad, start: CGPoint(x: 0, y: lemonRadius), end: CGPoint(x: 0, y: -lemonRadius), options: [])
@@ -122,7 +173,9 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
     let pithCircle = CGMutablePath()
     pithCircle.addArc(center: .zero, radius: pithRadius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
     ctx.addPath(pithCircle)
-    ctx.setFillColor(CGColor(red: 1.0, green: 0.99, blue: 0.95, alpha: 0.96))
+    ctx.setFillColor(isTest
+        ? CGColor(red: 0.93, green: 0.99, blue: 0.91, alpha: 0.96)
+        : CGColor(red: 1.0, green: 0.99, blue: 0.95, alpha: 0.96))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -147,11 +200,16 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
         ctx.saveGState()
         ctx.addPath(segmentPath)
 
-        // Segment gradient: juicy vibrant yellow
-        let pulpColors = [
-            CGColor(red: 1.0, green: 0.86, blue: 0.12, alpha: 1.0),
-            CGColor(red: 1.0, green: 0.77, blue: 0.05, alpha: 1.0)
-        ] as CFArray
+        // Segment gradient
+        let pulpColors: CFArray = isTest
+            ? [
+                CGColor(red: 0.56, green: 0.92, blue: 0.24, alpha: 1.0),
+                CGColor(red: 0.26, green: 0.74, blue: 0.18, alpha: 1.0)
+            ] as CFArray
+            : [
+                CGColor(red: 1.0, green: 0.86, blue: 0.12, alpha: 1.0),
+                CGColor(red: 1.0, green: 0.77, blue: 0.05, alpha: 1.0)
+            ] as CFArray
         if let pulpGrad = CGGradient(colorsSpace: colorSpace, colors: pulpColors, locations: [0.0, 1.0]) {
             ctx.clip()
             let midAngle = (startAngle + endAngle) / 2.0
@@ -167,7 +225,9 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
     let corePath = CGMutablePath()
     corePath.addArc(center: .zero, radius: segmentInnerRadius * 0.95, startAngle: 0, endAngle: .pi * 2, clockwise: false)
     ctx.addPath(corePath)
-    ctx.setFillColor(CGColor(red: 1.0, green: 0.99, blue: 0.95, alpha: 1.0))
+    ctx.setFillColor(isTest
+        ? CGColor(red: 0.93, green: 0.99, blue: 0.91, alpha: 1.0)
+        : CGColor(red: 1.0, green: 0.99, blue: 0.95, alpha: 1.0))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -176,11 +236,13 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
     let pipPath = CGMutablePath()
     pipPath.addArc(center: .zero, radius: segmentInnerRadius * 0.28, startAngle: 0, endAngle: .pi * 2, clockwise: false)
     ctx.addPath(pipPath)
-    ctx.setFillColor(CGColor(red: 0.95, green: 0.82, blue: 0.35, alpha: 0.8))
+    ctx.setFillColor(isTest
+        ? CGColor(red: 0.40, green: 0.80, blue: 0.25, alpha: 0.85)
+        : CGColor(red: 0.95, green: 0.82, blue: 0.35, alpha: 0.8))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // --- Top Highlight Shine across Lemon Slice ---
+    // --- Top Highlight Shine across Slice ---
     ctx.saveGState()
     let shinePath = CGMutablePath()
     shinePath.addEllipse(in: CGRect(x: -lemonRadius * 0.7, y: lemonRadius * 0.2, width: lemonRadius * 1.4, height: lemonRadius * 0.5))
@@ -189,7 +251,76 @@ func renderMasterIcon(size: CGFloat = 1024) -> NSImage {
     ctx.fillPath()
     ctx.restoreGState()
 
-    ctx.restoreGState() // unrotate lemon
+    ctx.restoreGState() // unrotate citrus
+
+    // 3. Bold "TEST" Badge Pill for Test Variant
+    if isTest {
+        let badgeWidth: CGFloat = containerRect.width * 0.56
+        let badgeHeight: CGFloat = containerRect.height * 0.20
+        let badgeRect = CGRect(
+            x: containerRect.midX - badgeWidth / 2.0,
+            y: containerRect.minY + containerRect.height * 0.08,
+            width: badgeWidth,
+            height: badgeHeight
+        )
+        let badgePath = CGPath(
+            roundedRect: badgeRect,
+            cornerWidth: badgeHeight * 0.35,
+            cornerHeight: badgeHeight * 0.35,
+            transform: nil
+        )
+
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.015), blur: size * 0.03, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.45))
+        ctx.addPath(badgePath)
+        ctx.setFillColor(CGColor(red: 0.96, green: 0.36, blue: 0.12, alpha: 1.0))
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.addPath(badgePath)
+        ctx.clip()
+        let badgeColors = [
+            CGColor(red: 1.0, green: 0.48, blue: 0.16, alpha: 1.0),
+            CGColor(red: 0.88, green: 0.26, blue: 0.08, alpha: 1.0)
+        ] as CFArray
+        if let badgeGrad = CGGradient(colorsSpace: colorSpace, colors: badgeColors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                badgeGrad,
+                start: CGPoint(x: badgeRect.midX, y: badgeRect.maxY),
+                end: CGPoint(x: badgeRect.midX, y: badgeRect.minY),
+                options: []
+            )
+        }
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.addPath(badgePath)
+        ctx.setLineWidth(size * (6.0 / 1024.0))
+        ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.90))
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // Draw "TEST" text centered in pill
+        let font = NSFont.systemFont(ofSize: badgeHeight * 0.64, weight: .heavy)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: paragraph,
+            .kern: size * (6.0 / 1024.0)
+        ]
+        let text = "TEST" as NSString
+        let textSize = text.size(withAttributes: attrs)
+        let textRect = CGRect(
+            x: badgeRect.minX,
+            y: badgeRect.midY - textSize.height / 2.0 - size * (2.0 / 1024.0),
+            width: badgeRect.width,
+            height: textSize.height
+        )
+        text.draw(in: textRect, withAttributes: attrs)
+    }
 
     ctx.restoreGState()
     image.unlockFocus()
@@ -235,14 +366,25 @@ func savePNG(image: NSImage, targetSize: Int, fileURL: URL) throws {
 }
 
 func main() {
+    let args = Array(CommandLine.arguments.dropFirst())
+    let variant: IconVariant
+    if args.isEmpty {
+        variant = .production
+    } else if args == ["--test"] {
+        variant = .test
+    } else {
+        fputs("Usage: swift scripts/generate_icon.swift [--test]\n", stderr)
+        exit(2)
+    }
+
     let scriptDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
     let repoRoot = scriptDir.deletingLastPathComponent()
     let resourcesDir = repoRoot.appendingPathComponent("Resources")
-    let outputICNS = resourcesDir.appendingPathComponent("AppIcon.icns")
-    let iconsetDir = repoRoot.appendingPathComponent("AppIcon.iconset")
+    let outputICNS = resourcesDir.appendingPathComponent(variant.outputFilename)
+    let iconsetDir = repoRoot.appendingPathComponent(variant.iconsetDirName)
 
-    print("🍋 Generating Master 1024x1024 Lemonin Icon...")
-    let masterImage = renderMasterIcon(size: 1024)
+    print("🍋 Generating Master 1024x1024 \(variant.label) Icon...")
+    let masterImage = renderMasterIcon(size: 1024, variant: variant)
 
     do {
         if FileManager.default.fileExists(atPath: iconsetDir.path) {
@@ -270,7 +412,7 @@ func main() {
             try savePNG(image: masterImage, targetSize: entry.pixelSize, fileURL: fileURL)
         }
 
-        print("🍋 Compiling to AppIcon.icns via iconutil...")
+        print("🍋 Compiling to \(variant.outputFilename) via iconutil...")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
         process.arguments = ["-c", "icns", iconsetDir.path, "-o", outputICNS.path]

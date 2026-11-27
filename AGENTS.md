@@ -40,7 +40,7 @@ Consult and adhere to these skills on session initialization and relevant tasks:
 3. **Implement & Verify**: Make surgical edits, add/update tests, and run local verification *(no GitHub Actions CI yet)*:
    - Default (always): `./scripts/verify.sh` (`swift build` + `LemoninTestRunner` + git hygiene check)
    - Conversion pipeline changes: `./scripts/verify.sh --samples` (also runs `ENABLE_REAL_SAMPLES=1` and cleans `samples/output/`)
-   - `LemoninApp`, `Package.swift`, `Resources/`, or build scripts: `./scripts/verify.sh --app` (also runs `./scripts/build_app.sh` + `codesign --verify --deep --strict`)
+   - `LemoninApp`, `Package.swift`, `Resources/`, or build scripts: `./scripts/verify.sh --app` (builds and `codesign --verify --deep --strict` verifies both `dist/Lemonin.app` and `dist/Lemonin Test.app`)
    - Full sweep: `./scripts/verify.sh --all`
 4. **PR & Post-Merge Sync**: Rebase onto `origin/main` if needed, re-verify, push `<type>/<slug>`, and open/ready the PR. After the User clicks **Squash and merge** on GitHub:
    ```bash
@@ -61,4 +61,5 @@ When touching these areas, verify invariants and cover them with tests (and cons
 
 ## Project Overview
 - **lemonin**: Native macOS utility (Swift 6.0+, macOS 13.0+, SwiftUI/AppKit/CoreGraphics/ImageIO/PDFKit/AVFoundation, SPM) for Shift-drag radial pie menu file conversion.
+- **App Bundles (`./scripts/build_app.sh`)**: Default builds `dist/Lemonin.app` (`com.arako.lemonin`, `AppIcon.icns`, `Application Support/Lemonin`). Pass `--test` to build an isolated `dist/Lemonin Test.app` (`com.arako.lemonin.test`, `AppIconTest.icns`, `[T]` menu bar icon badge, separate `UserDefaults`, `Application Support/Lemonin Test`, and separate macOS TCC permissions via `AppIdentity`) for safe side-by-side manual testing.
 - **`samples/`**: `samples/input/` (real local media fixtures) and `samples/output/` (gitignored; exercised via `./scripts/verify.sh --samples`).

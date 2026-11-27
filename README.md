@@ -31,10 +31,11 @@ A native macOS menu bar utility for instant file conversion. Drag files from Fin
 
 ## Build & Run
 
-Build a standalone `dist/Lemonin.app` bundle:
+Build a standalone `dist/Lemonin.app` bundle (or an isolated `dist/Lemonin Test.app` for testing):
 
 ```bash
 ./scripts/build_app.sh
+./scripts/build_app.sh --test
 ```
 
 Run the test suite:
