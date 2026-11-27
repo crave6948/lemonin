@@ -49,7 +49,6 @@ struct PipelineEngineTests {
         print("  ✔ PipelineEngineTests passed (26/26 test cases).")
     }
 
-    // MARK: - TC1: WebP/Image to Clipboard without keeping disk file
     static func testTC1_WebPToClipboard(sourceURL: URL, tempDir: URL) async throws {
         let mockClipboard = MockClipboardManager()
         let engine = PipelineEngine(clipboardManager: mockClipboard)
@@ -62,11 +61,9 @@ struct PipelineEngineTests {
         assert(mockClipboard.copyImageCallCount == 1, "TC1: Expected 1 copyImage call, got \(mockClipboard.copyImageCallCount)")
         assert(mockClipboard.copiedImageRecords.first?.isPersistent == false, "TC1: Image record must be ephemeral (isPersistent == false)")
 
-        // Verify intermediate file has been deleted by defer cleanup
         assert(!FileManager.default.fileExists(atPath: result.finalURL.path), "TC1: Ephemeral finalURL must be cleaned up from disk")
     }
 
-    // MARK: - TC2: Dual Conversion Chaining (saves both PNG and PDF)
     static func testTC2_DualConversionChaining(sourceURL: URL, tempDir: URL) async throws {
         let outDir = tempDir.appendingPathComponent("tc2_out")
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
@@ -87,13 +84,11 @@ struct PipelineEngineTests {
         assert(extensions.contains("png") && extensions.contains("pdf"), "TC2: Must contain both .png and .pdf")
     }
 
-    // MARK: - TC3: Intermediate File Cleanup on Failure
     static func testTC3_IntermediateFileCleanupOnFailure(sourceURL: URL, tempDir: URL) async throws {
         let mockClipboard = MockClipboardManager()
         mockClipboard.shouldThrow = true
         let engine = PipelineEngine(clipboardManager: mockClipboard)
 
-        // Step 1: Temp convert to TIFF, Step 2: Fails at clipboard
         let pipeline = ConversionPipeline(
             name: "Failing Pipeline",
             steps: [
@@ -106,17 +101,14 @@ struct PipelineEngineTests {
             _ = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
             fatalError("TC3: Pipeline was expected to throw")
         } catch {
-            // Expected failure: now verify intermediate files cleanup
         }
 
-        // Check that no leftover lemonin_pipeline_* directories exist in NSTemporaryDirectory
         let tempRoot = FileManager.default.temporaryDirectory
         let contents = (try? FileManager.default.contentsOfDirectory(atPath: tempRoot.path)) ?? []
         let lingeringPipelineDirs = contents.filter { $0.hasPrefix("lemonin_pipeline_") }
         assert(lingeringPipelineDirs.isEmpty, "TC3: No lingering lemonin_pipeline_* dirs should exist in temp, found: \(lingeringPipelineDirs)")
     }
 
-    // MARK: - TC4: Empty Pipeline Validation
     static func testTC4_EmptyPipelineValidation(sourceURL: URL) async throws {
         let engine = PipelineEngine()
         let emptyPipeline = ConversionPipeline(name: "Empty", steps: [])
@@ -125,13 +117,11 @@ struct PipelineEngineTests {
             _ = try await engine.execute(pipeline: emptyPipeline, sourceURL: sourceURL)
             fatalError("TC4: Empty pipeline should throw")
         } catch PipelineError.emptyPipeline {
-            // Expected
         } catch {
             fatalError("TC4: Expected PipelineError.emptyPipeline, got \(error)")
         }
     }
 
-    // MARK: - TC5: Missing Source File
     static func testTC5_MissingSourceFile() async throws {
         let engine = PipelineEngine()
         let missingURL = URL(fileURLWithPath: "/tmp/non_existent_\(UUID().uuidString).png")
@@ -147,7 +137,6 @@ struct PipelineEngineTests {
         }
     }
 
-    // MARK: - TC6: Pipeline Codable & Persistence
     static func testTC6_PipelineCodableAndPersistence() throws {
         let pipeline = ConversionPipeline(
             id: "custom-webp-to-pdf-chainer",
@@ -163,13 +152,11 @@ struct PipelineEngineTests {
             isEnabled: true
         )
 
-        // Test JSON encode/decode
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(pipeline)
         let jsonString = String(data: data, encoding: .utf8)!
 
-        // Verify clean JSON: unescaped slashes & zero step UUIDs
         assert(jsonString.contains("/bin/zsh"), "TC6: JSON must contain unescaped slashes (/bin/zsh)")
         assert(!jsonString.contains("\\/bin\\/zsh"), "TC6: JSON must not escape slashes")
         assert(jsonString.contains("\"type\" : \"convert\""), "TC6: JSON step must use flat 'type': 'convert'")
@@ -186,7 +173,6 @@ struct PipelineEngineTests {
         assert(decoded.steps[1].displayName == "Save PDF", "TC6: Step 1 displayName")
         assert(decoded.steps[2].displayName == "Reveal in Finder", "TC6: Step 2 displayName")
 
-        // Test AppPreferences file-based persistence with isolated directories
         let suiteName = "com.arako.lemonin.test.pipeline.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         let testPipesDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_tc6_pipes_\(UUID().uuidString)")
@@ -203,7 +189,6 @@ struct PipelineEngineTests {
         prefs.addPipeline(pipeline)
         assert(prefs.pipelines.count == ConversionPipeline.defaultPresets.count + 1, "TC6: Must have added pipeline")
 
-        // Check file exists on disk
         let savedFile = testPipesDir.appendingPathComponent("\(pipeline.id).json")
         assert(FileManager.default.fileExists(atPath: savedFile.path), "TC6: Preset file must exist on disk: \(savedFile.path)")
 
@@ -218,7 +203,6 @@ struct PipelineEngineTests {
         assert(!FileManager.default.fileExists(atPath: savedFile.path), "TC6: File must be deleted from disk upon deletePipeline")
     }
 
-    // MARK: - TC7: Mock Clipboard Error Handling
     static func testTC7_MockClipboardErrorHandling(sourceURL: URL, tempDir: URL) async throws {
         let mockClipboard = MockClipboardManager()
         mockClipboard.shouldThrow = true
@@ -243,12 +227,10 @@ struct PipelineEngineTests {
         }
     }
 
-    // MARK: - TC8: Action Reveal In Finder & Default App
     static func testTC8_ActionRevealInFinderAndDefaultApp(sourceURL: URL, tempDir: URL) async throws {
         let mockWorkspace = await MainActor.run { MockWorkspaceManager() }
         let engine = PipelineEngine(workspaceManager: mockWorkspace)
 
-        // Persistent file action succeeds
         let persistentPipeline = ConversionPipeline(
             name: "Persistent Actions",
             steps: [
@@ -267,7 +249,6 @@ struct PipelineEngineTests {
             assert(mockWorkspace.openedURLs.first == result.savedOutputURLs.first, "TC8: opened URL must match saved output URL")
         }
 
-        // Ephemeral file action must fail with actionFailed
         let ephemeralPipeline = ConversionPipeline(
             name: "Ephemeral Action Fail",
             steps: [
@@ -285,11 +266,9 @@ struct PipelineEngineTests {
         }
     }
 
-    // MARK: - TC9: Default Destination Folder Preservation (Data Loss Prevention)
     static func testTC9_DefaultDestinationFolderPreservation(sourceURL: URL) async throws {
         let engine = ConversionEngine()
 
-        // Test running pipeline with destinationFolder == nil
         let pipeline = ConversionPipeline(
             name: "Default Folder Test",
             steps: [
@@ -302,16 +281,13 @@ struct PipelineEngineTests {
         assert(!result.savedOutputURLs.isEmpty, "TC9: Must have saved output file")
         let savedFile = result.savedOutputURLs[0]
 
-        // Must be saved in sourceURL's parent directory
         let sourceDir = sourceURL.deletingLastPathComponent().standardizedFileURL
         let savedDir = savedFile.deletingLastPathComponent().standardizedFileURL
         assert(sourceDir.path == savedDir.path, "TC9: Saved file must reside in source directory. Source: \(sourceDir.path), Saved: \(savedDir.path)")
 
-        // Must exist on disk and NOT be deleted by defer cleanup
         assert(FileManager.default.fileExists(atPath: savedFile.path), "TC9: File must remain on disk after pipeline completes")
     }
 
-    // MARK: - TC10: Cancellation Handling
     static func testTC10_CancellationHandling(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
 
@@ -343,7 +319,6 @@ struct PipelineEngineTests {
         assert(caughtCancelled, "TC10: Expected cancellation to be caught")
     }
 
-    // MARK: - TC11: Ephemeral Clipboard Isolation
     static func testTC11_EphemeralClipboardIsolation(sourceURL: URL, tempDir: URL) async throws {
         let mockClipboard = MockClipboardManager()
         let engine = PipelineEngine(clipboardManager: mockClipboard)
@@ -365,12 +340,10 @@ struct PipelineEngineTests {
         assert(mockClipboard.copiedFileURLs.isEmpty, "TC11: No file URLs should be written to clipboard for ephemeral copy")
     }
 
-    // MARK: - TC12: Multiple Sequential Conversions Chaining
     static func testTC12_MultipleSequentialConversionsChaining(sourceURL: URL, tempDir: URL) async throws {
         let mockClipboard = MockClipboardManager()
         let engine = PipelineEngine(clipboardManager: mockClipboard)
 
-        // Built-in Preset 4: WebP -> PNG -> JPEG -> Clipboard
         let pipeline = ConversionPipeline.webpToPngToJpegToClipboard
         let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
 
@@ -380,17 +353,14 @@ struct PipelineEngineTests {
         assert(mockClipboard.copiedImageRecords.first?.isPersistent == false, "TC12: Image record must be ephemeral (isPersistent == false)")
         assert(mockClipboard.copiedFileURLs.isEmpty, "TC12: No file URLs should be written to clipboard for ephemeral copy")
 
-        // Verify intermediate files (PNG and JPEG temp files) are cleaned up from disk
         assert(!FileManager.default.fileExists(atPath: result.finalURL.path), "TC12: Ephemeral finalURL must be cleaned up from disk: \(result.finalURL.path)")
 
-        // Check that no lingering lemonin_pipeline_* directories exist in NSTemporaryDirectory
         let tempRoot = FileManager.default.temporaryDirectory
         let contents = (try? FileManager.default.contentsOfDirectory(atPath: tempRoot.path)) ?? []
         let lingeringPipelineDirs = contents.filter { $0.hasPrefix("lemonin_pipeline_") }
         assert(lingeringPipelineDirs.isEmpty, "TC12: Lingering temp directories found after execution: \(lingeringPipelineDirs)")
     }
 
-    // MARK: - TC13: Placeholder Parsing & Substitution
     static func testTC13_PlaceholderParsingAndSubstitution(sourceURL: URL, tempDir: URL) async throws {
         let outputURL = tempDir.appendingPathComponent("custom_output.webp")
         let template = "echo {input} {output} {filename} {ext} {dir} {arguments}"
@@ -414,14 +384,12 @@ struct PipelineEngineTests {
         assert(resolved.contains(expectedDir), "TC13: Must contain escaped dir")
         assert(resolved.contains("--quality 80"), "TC13: Must contain raw arguments")
 
-        // Also test path placeholders (raw, no quotes)
         let pathTemplate = "{dir}/{filename}_converted.{ext}"
         let resolvedPath = resolvePathPlaceholders(in: pathTemplate, currentURL: sourceURL, outputURL: outputURL)
         assert(!resolvedPath.contains("'"), "TC13: Raw path placeholder resolver must not contain quotes")
         assert(resolvedPath == "\(sourceURL.deletingLastPathComponent().path)/\(sourceURL.deletingPathExtension().lastPathComponent)_converted.\(sourceURL.pathExtension)", "TC13: Raw path match")
     }
 
-    // MARK: - TC13b: Spaces in File Name & Path Escaping
     static func testTC13b_SpacesInFileNameAndPathEscaping(tempDir: URL) async throws {
         let subDirWithSpaces = tempDir.appendingPathComponent("Sub Folder With Spaces", isDirectory: true)
         try FileManager.default.createDirectory(at: subDirWithSpaces, withIntermediateDirectories: true)
@@ -455,7 +423,6 @@ struct PipelineEngineTests {
         assert(content == "video dummy content", "TC13b: File content preserved")
     }
 
-    // MARK: - TC14: Shell Interpreter Execution
     static func testTC14_ShellInterpreterExecution(sourceURL: URL, tempDir: URL) async throws {
         let shells = ["/bin/zsh", "/bin/bash", "/bin/sh"]
         let engine = PipelineEngine()
@@ -484,7 +451,6 @@ struct PipelineEngineTests {
         }
     }
 
-    // MARK: - TC15: Environment PATH Auto-Injection
     static func testTC15_EnvironmentPATHAutoInjection() throws {
         let env = makeEnvironmentWithInjectedPath()
         guard let path = env["PATH"] else {
@@ -496,17 +462,14 @@ struct PipelineEngineTests {
         assert(path.contains(".cargo/bin"), "TC15: PATH contains .cargo/bin")
         assert(path.contains("/bin"), "TC15: PATH contains /bin")
 
-        // Verify deduplication
         let components = path.components(separatedBy: ":")
         let unique = Set(components)
         assert(components.count == unique.count, "TC15: PATH components must be unique (no duplicates)")
     }
 
-    // MARK: - TC15b: Pipe Buffer Deadlock Prevention (> 64KB)
     static func testTC15b_PipeBufferDeadlockPrevention(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
 
-        // Shell script printing over 100KB to both stdout and stderr before completing
         let largeOutputScript = "for i in $(seq 1 3000); do echo \"Deadlock stdout test line $i\"; echo \"Deadlock stderr test line $i\" >&2; done; cp {input} {output}"
 
         let pipeline = ConversionPipeline(
@@ -527,7 +490,6 @@ struct PipelineEngineTests {
         assert(FileManager.default.fileExists(atPath: result.savedOutputURLs[0].path), "TC15b: Output file exists")
     }
 
-    // MARK: - TC16: Non-Zero Exit Code Error Handling
     static func testTC16_NonZeroExitCodeErrorHandling(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
         let pipeline = ConversionPipeline(
@@ -552,7 +514,6 @@ struct PipelineEngineTests {
         }
     }
 
-    // MARK: - TC17: OnErrorCommand Triggering on Failure
     static func testTC17_OnErrorCommandTriggeringOnFailure(sourceURL: URL, tempDir: URL) async throws {
         let recoveryFile = tempDir.appendingPathComponent("recovered_by_onerror_\(UUID().uuidString).txt")
         let engine = PipelineEngine()
@@ -572,7 +533,6 @@ struct PipelineEngineTests {
             _ = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
             fatalError("TC17: Expected pipeline to fail")
         } catch PipelineError.stepFailed {
-            // Expected main command failure
             assert(FileManager.default.fileExists(atPath: recoveryFile.path), "TC17: onErrorCommand must be executed and file created")
             try? FileManager.default.removeItem(at: recoveryFile)
         } catch {
@@ -580,7 +540,6 @@ struct PipelineEngineTests {
         }
     }
 
-    // MARK: - TC18: Direct Output Mode (isDirectOutput = true)
     static func testTC18_DirectOutputMode(sourceURL: URL, tempDir: URL) async throws {
         let directFile = tempDir.appendingPathComponent("tc18_direct_output.png")
         let engine = PipelineEngine()
@@ -602,7 +561,6 @@ struct PipelineEngineTests {
         assert(FileManager.default.fileExists(atPath: directFile.path), "TC18: Direct file exists on disk")
     }
 
-    // MARK: - TC18b: Direct Output Missing File Detection
     static func testTC18b_DirectOutputMissingFileDetection(sourceURL: URL, tempDir: URL) async throws {
         let missingPath = tempDir.appendingPathComponent("never_created_\(UUID().uuidString).png").path
         let engine = PipelineEngine()
@@ -629,7 +587,6 @@ struct PipelineEngineTests {
         }
     }
 
-    // MARK: - TC18c: Direct Output Missing Expected Path Validation
     static func testTC18c_DirectOutputMissingExpectedPathValidation(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
         let pipeline = ConversionPipeline(
@@ -639,7 +596,7 @@ struct PipelineEngineTests {
                     config: CommandStepConfig(
                         command: "echo 'hello'",
                         isDirectOutput: true,
-                        expectedOutputPath: "   " // Empty / whitespace
+                        expectedOutputPath: "   "
                     )
                 )
             ]
@@ -655,7 +612,6 @@ struct PipelineEngineTests {
         }
     }
 
-    // MARK: - TC19: Indirect Output Mode (isDirectOutput = false)
     static func testTC19_IndirectOutputMode(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
         let outDir = tempDir.appendingPathComponent("tc19_out")
@@ -682,7 +638,6 @@ struct PipelineEngineTests {
         assert(saved.lastPathComponent.contains("_indirect.png"), "TC19: Filename preserves expected suffix")
     }
 
-    // MARK: - TC20: Process Cancellation Safety
     static func testTC20_ProcessCancellationSafety(sourceURL: URL, tempDir: URL) async throws {
         let recoveryFile = tempDir.appendingPathComponent("should_not_exist_on_cancel_\(UUID().uuidString).txt")
         let engine = PipelineEngine()
@@ -719,7 +674,6 @@ struct PipelineEngineTests {
         assert(!FileManager.default.fileExists(atPath: recoveryFile.path), "TC20: onErrorCommand must NOT be executed on cancellation!")
     }
 
-    // MARK: - TC21: Preset Video Rebuild Validation
     static func testTC21_PresetVideoRebuildValidation() {
         let preset = ConversionPipeline.videoRebuild
         assert(preset.name == "video-rebuild", "TC21: Preset name")
@@ -736,9 +690,7 @@ struct PipelineEngineTests {
         assert(ConversionPipeline.defaultPresets.contains(where: { $0.id == preset.id }), "TC21: Contained in defaultPresets")
     }
 
-    // MARK: - TC22: Backward Compatibility Deserialization
     static func testTC22_BackwardCompatibilityDeserialization() throws {
-        // 1. JSON payload from Stage 8/9 lacking `shellInterpreter`
         let legacyJSON = """
         {
             "id": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
@@ -758,7 +710,6 @@ struct PipelineEngineTests {
         assert(decoded.id == "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "TC22: Preserves string UUID if present")
         assert(decoded.shellInterpreter == "/bin/zsh", "TC22: Shell interpreter defaulted to /bin/zsh")
 
-        // 2. Legacy Stage 8/9 payload with nested kind structure and UUID steps
         let legacyWithStepsJSON = """
         {
             "id": "11111111-2222-3333-4444-555555555555",
@@ -793,7 +744,6 @@ struct PipelineEngineTests {
         assert(decodedStepsPipeline.steps[1].displayName == "Copy to Clipboard", "TC22: Step 1 displayName")
     }
 
-    // MARK: - Helper: Create Synthetic PNG
     private static func createSyntheticPNG(at url: URL, width: Int, height: Int) throws {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue

@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
-/// Metadata describing an application in the Allowed Source Applications allowlist.
 public struct AllowedSourceAppDescriptor: Identifiable, Sendable, Equatable {
     public var id: String { bundleIdentifier }
     public let bundleIdentifier: String
@@ -26,7 +25,6 @@ public struct AllowedSourceAppDescriptor: Identifiable, Sendable, Equatable {
     }
 }
 
-/// Outcome of attempting to add a user-selected `.app` bundle to the allowed source list.
 public enum AllowedSourceAppSelectionResult: Sendable, Equatable {
     case added(bundleIdentifier: String, displayName: String)
     case alreadyExists(bundleIdentifier: String, displayName: String)
@@ -34,12 +32,9 @@ public enum AllowedSourceAppSelectionResult: Sendable, Equatable {
     case selfApplicationRejected
 }
 
-/// Pure helpers for statically inspecting `.app` bundles, validating selections, and resolving UI metadata.
 public enum AllowedSourceAppHelper {
     public static let lemoninBundleIdentifier = AppIdentity.productionBundleIdentifier
 
-    /// Extracts a valid non-empty `CFBundleIdentifier` from an `.app` bundle URL.
-    /// Resolves symlinks and reads `Info.plist` statically via `Bundle(url:)` without executing the app.
     public static func bundleIdentifier(forApplicationURL url: URL) -> String? {
         guard url.isFileURL else { return nil }
         let resolvedURL = url.resolvingSymlinksInPath()
@@ -53,7 +48,6 @@ public enum AllowedSourceAppHelper {
         return rawID
     }
 
-    /// Resolves localized display name (`CFBundleDisplayName` / `CFBundleName`) with filename fallback.
     public static func displayName(forApplicationURL url: URL) -> String {
         let resolvedURL = url.resolvingSymlinksInPath()
         if let bundle = Bundle(url: resolvedURL) {
@@ -73,7 +67,6 @@ public enum AllowedSourceAppHelper {
         return url.deletingPathExtension().lastPathComponent
     }
 
-    /// Resolves UI metadata for a persisted bundle identifier, falling back to the bundle ID when uninstalled.
     public static func resolveDescriptor(
         bundleIdentifier: String,
         fileManager: FileManager = .default,
@@ -104,7 +97,6 @@ public enum AllowedSourceAppHelper {
         )
     }
 
-    /// Validates an `.app` URL selected by the user and adds its bundle ID to `preferences`.
     public static func addApplication(
         at url: URL,
         to preferences: AppPreferences,
@@ -128,7 +120,6 @@ public enum AllowedSourceAppHelper {
         }
     }
 
-    /// Returns the application's icon on MainActor, falling back to a generic `.applicationBundle` icon when uninstalled.
     @MainActor
     public static func icon(for descriptor: AllowedSourceAppDescriptor) -> NSImage {
         if descriptor.isInstalled, let url = descriptor.applicationURL {

@@ -5,7 +5,6 @@ import PDFKit
 import AppKit
 import UniformTypeIdentifiers
 
-/// Converts between Image and PDF formats using PDFKit, CoreGraphics, and AppKit.
 public struct PDFConverter: FormatConverter {
     public let renderDPI: Double
     public let compressionQuality: Double
@@ -50,15 +49,11 @@ public struct PDFConverter: FormatConverter {
         }
     }
     
-    // MARK: - Multi-File Merge to PDF
-
-    /// Merges multiple images or existing PDF documents into a single master PDF document.
     public func mergeToPDF(sourceURLs: [URL], destinationFolder: URL? = nil) async throws -> URL {
         guard !sourceURLs.isEmpty else {
             throw ConversionError.unsupportedConversion(from: .unknown, to: .pdf)
         }
 
-        // Verify all source files exist
         for url in sourceURLs {
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw ConversionError.sourceFileNotFound(url)
@@ -68,7 +63,6 @@ public struct PDFConverter: FormatConverter {
         let masterDocument = PDFDocument()
 
         for url in sourceURLs {
-            // Cooperative cancellation check
             try Task.checkCancellation()
 
             let category = SourceCategory.from(url: url)
@@ -117,7 +111,6 @@ public struct PDFConverter: FormatConverter {
             throw ConversionError.corruptedInputFile(sourceURLs.first!)
         }
 
-        // Destination naming: {FirstFile}_combined.pdf
         let firstURL = sourceURLs.first!
         let destinationURL = FileNaming.makeUniqueDestinationURL(
             from: firstURL,
@@ -126,7 +119,6 @@ public struct PDFConverter: FormatConverter {
             suffix: "_combined"
         )
 
-        // Security & Write Permission Check
         let parentFolder = destinationURL.deletingLastPathComponent()
         guard FileManager.default.isWritableFile(atPath: parentFolder.path) else {
             throw ConversionError.destinationNotWritable(parentFolder)
@@ -138,8 +130,6 @@ public struct PDFConverter: FormatConverter {
 
         return destinationURL
     }
-    
-    // MARK: - Image to PDF
     
     private func convertImageToPDF(sourceURL: URL, destinationFolder: URL?) async throws -> URL {
         let nsImage: NSImage
@@ -179,10 +169,6 @@ public struct PDFConverter: FormatConverter {
         return destinationURL
     }
     
-    // MARK: - PDF to Image (All Pages Extraction)
-
-    /// Converts all pages of a PDF document into individual image files.
-    /// Returns an array of URLs for all generated image pages.
     public func convertPDFToImages(
         sourceURL: URL,
         target: TargetFormat,
@@ -207,9 +193,6 @@ public struct PDFConverter: FormatConverter {
                 continue
             }
 
-            // Determine destination file URL
-            // If single page: {filename}.ext
-            // If multi-page: {filename}_1.ext, {filename}_2.ext, ...
             let pageSuffix = (pageCount > 1) ? "_\(pageIndex + 1)" : nil
             let destinationURL = FileNaming.makeUniqueDestinationURL(
                 from: sourceURL,
@@ -220,7 +203,6 @@ public struct PDFConverter: FormatConverter {
 
             var renderedImage: CGImage?
 
-            // Memory-safe page rendering in autoreleasepool
             try autoreleasepool {
                 let mediaBox = page.bounds(for: .mediaBox)
                 let scale = max(1.0, renderDPI / 72.0)
@@ -242,11 +224,9 @@ public struct PDFConverter: FormatConverter {
                     throw ConversionError.encodingFailed(target, reason: "Failed to allocate CGContext for PDF page \(pageIndex + 1)")
                 }
 
-                // Fill white background for cleaner image output
                 context.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0))
                 context.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
-                // Render PDF page scaled onto context
                 context.saveGState()
                 context.scaleBy(x: scale, y: scale)
                 page.draw(with: .mediaBox, to: context)
@@ -280,7 +260,6 @@ public struct PDFConverter: FormatConverter {
                 }
             }
 
-            // WebP encoding called asynchronously outside autoreleasepool
             if target == .webp, let img = renderedImage {
                 _ = try await WebPEncoder.encode(cgImage: img, to: destinationURL, quality: compressionQuality)
             }

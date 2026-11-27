@@ -12,7 +12,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
-        // Run as accessory app (no Dock icon, stays in menu bar)
         NSApp.setActivationPolicy(.accessory)
         print("🍋 \(AppIdentity.displayName) app launched in accessory mode.")
         onDidFinishLaunching?()

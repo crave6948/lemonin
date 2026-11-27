@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# scripts/verify.sh
-# Deterministic local verification gate for lemonin.
-
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_DIR}"
 
@@ -46,7 +43,6 @@ check_git_hygiene() {
     while IFS= read -r line; do
         [[ -z "${line}" ]] && continue
         path="${line:3}"
-        # Handle renames ("old -> new") and strip optional quotes
         path="${path##* -> }"
         path="${path#\"}"
         path="${path%\"}"

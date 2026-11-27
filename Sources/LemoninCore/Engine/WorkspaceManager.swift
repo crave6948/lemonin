@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 
-/// Abstract interface for system workspace operations (Finder revealing, application opening), isolated to MainActor.
 @MainActor
 public protocol WorkspaceManaging: Sendable {
     var frontmostApplicationBundleIdentifier: String? { get }
@@ -9,7 +8,6 @@ public protocol WorkspaceManaging: Sendable {
     func open(_ url: URL) -> Bool
 }
 
-/// Production workspace manager using macOS NSWorkspace.shared.
 @MainActor
 public final class SystemWorkspaceManager: WorkspaceManaging {
     public static let shared = SystemWorkspaceManager()
@@ -28,7 +26,6 @@ public final class SystemWorkspaceManager: WorkspaceManaging {
     }
 }
 
-/// Mock workspace manager for Unit Tests to prevent system popups (Finder / Preview).
 @MainActor
 public final class MockWorkspaceManager: WorkspaceManaging {
     public var frontmostApplicationBundleIdentifier: String? = "com.apple.finder"

@@ -43,21 +43,18 @@ struct FileTypeTests {
     }
 
     static func testExtensionMatching() {
-        // JPEG matches jpg and jpeg, case-insensitive
         assert(TargetFormat.jpeg.matches(fileExtension: "jpg"))
         assert(TargetFormat.jpeg.matches(fileExtension: "jpeg"))
         assert(TargetFormat.jpeg.matches(fileExtension: "JPG"))
         assert(TargetFormat.jpeg.matches(fileExtension: "JPEG"))
         assert(!TargetFormat.jpeg.matches(fileExtension: "png"))
 
-        // TIFF matches tif and tiff, case-insensitive
         assert(TargetFormat.tiff.matches(fileExtension: "tif"))
         assert(TargetFormat.tiff.matches(fileExtension: "tiff"))
         assert(TargetFormat.tiff.matches(fileExtension: "TIF"))
         assert(TargetFormat.tiff.matches(fileExtension: "TIFF"))
         assert(!TargetFormat.tiff.matches(fileExtension: "pdf"))
 
-        // Direct matches
         assert(TargetFormat.png.matches(fileExtension: "png"))
         assert(TargetFormat.pdf.matches(fileExtension: "pdf"))
         assert(TargetFormat.webp.matches(fileExtension: "webp"))

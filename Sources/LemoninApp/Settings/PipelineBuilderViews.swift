@@ -2,8 +2,6 @@ import SwiftUI
 import AppKit
 import LemoninCore
 
-// MARK: - Pipeline Builder ViewModel
-
 @MainActor
 public final class PipelineBuilderViewModel: ObservableObject {
     @Published public var name: String
@@ -45,7 +43,6 @@ public final class PipelineBuilderViewModel: ObservableObject {
             self.selectedCategories = Set(pipeline.supportedSources)
             self.steps = pipeline.steps
             self.shellInterpreter = pipeline.shellInterpreter
-            // Auto-detect advanced pipeline attributes to avoid silent data loss
             self.isAdvancedMode = PipelineBuilderHelper.isAdvancedPipeline(pipeline)
         } else {
             self.name = ""
@@ -124,8 +121,6 @@ public final class PipelineBuilderViewModel: ObservableObject {
     }
 }
 
-// MARK: - Pipeline Builder Sheet (Top-level Modal)
-
 @MainActor
 public struct PipelineBuilderSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -143,7 +138,6 @@ public struct PipelineBuilderSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Header with Title and Mode Switch Toggle
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(viewModel.isEditing ? "Edit Pipeline" : "New Pipeline")
@@ -171,7 +165,6 @@ public struct PipelineBuilderSheet: View {
 
             Divider()
 
-            // Main Content Area
             ScrollView {
                 if viewModel.isAdvancedMode {
                     AdvancedPipelineBuilderView(viewModel: viewModel)
@@ -183,7 +176,6 @@ public struct PipelineBuilderSheet: View {
 
             Divider()
 
-            // Footer
             HStack {
                 Spacer()
                 Button(viewModel.isEditing ? "Update Pipeline" : "Save Pipeline") {
@@ -210,8 +202,6 @@ public struct PipelineBuilderSheet: View {
     }
 }
 
-// MARK: - Simple Pipeline Builder View (Style A: Visual Vertical Flow)
-
 @MainActor
 public struct SimplePipelineBuilderView: View {
     @ObservedObject public var viewModel: PipelineBuilderViewModel
@@ -222,7 +212,6 @@ public struct SimplePipelineBuilderView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            // Section 1: Source Trigger ("When dragging files or text:")
             VStack(alignment: .leading, spacing: 8) {
                 Label("When dragging files or text:", systemImage: "hand.draw")
                     .font(.subheadline.weight(.semibold))
@@ -248,7 +237,6 @@ public struct SimplePipelineBuilderView: View {
                     }
                 }
 
-                // Name and Icon
                 HStack(spacing: 10) {
                     Menu {
                         ForEach(PipelineBuilderViewModel.availableIcons, id: \.self) { iconName in
@@ -276,7 +264,6 @@ public struct SimplePipelineBuilderView: View {
 
             Divider()
 
-            // Section 2: Vertical Flow Steps
             VStack(alignment: .leading, spacing: 10) {
                 Label("Pipeline Steps", systemImage: "arrow.triangle.branch")
                     .font(.subheadline.weight(.semibold))
@@ -296,7 +283,6 @@ public struct SimplePipelineBuilderView: View {
                             }
 
                             HStack(spacing: 10) {
-                                // Number Badge
                                 ZStack {
                                     Circle()
                                         .fill(Color.accentColor.opacity(0.15))
@@ -315,7 +301,6 @@ public struct SimplePipelineBuilderView: View {
 
                                 Spacer()
 
-                                // Up/Down Reorder
                                 Button(action: { viewModel.moveStep(from: index, to: index - 1) }) {
                                     Image(systemName: "chevron.up")
                                 }
@@ -328,7 +313,6 @@ public struct SimplePipelineBuilderView: View {
                                 .buttonStyle(.borderless)
                                 .disabled(index == viewModel.steps.count - 1)
 
-                                // Delete
                                 Button(action: { viewModel.removeStep(at: index) }) {
                                     Image(systemName: "trash")
                                         .foregroundColor(.secondary)
@@ -344,7 +328,6 @@ public struct SimplePipelineBuilderView: View {
                     }
                 }
 
-                // Step 3: Contextual "+ Then what next?" Button
                 let nextOptions = PipelineBuilderHelper.compatibleNextSteps(
                     for: viewModel.steps,
                     sourceCategories: Array(viewModel.selectedCategories)
@@ -420,7 +403,6 @@ public struct SimplePipelineBuilderView: View {
 
             Divider()
 
-            // Section 4: Result Summary Card
             let summary = PipelineBuilderHelper.generateResultSummary(
                 for: viewModel.steps,
                 sourceCategories: Array(viewModel.selectedCategories)
@@ -450,8 +432,6 @@ public struct SimplePipelineBuilderView: View {
     }
 }
 
-// MARK: - Advanced Pipeline Builder View
-
 @MainActor
 public struct AdvancedPipelineBuilderView: View {
     @ObservedObject public var viewModel: PipelineBuilderViewModel
@@ -462,7 +442,6 @@ public struct AdvancedPipelineBuilderView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            // Basic Details
             VStack(alignment: .leading, spacing: 8) {
                 Text("Pipeline Details").font(.subheadline).fontWeight(.semibold)
 
@@ -502,7 +481,6 @@ public struct AdvancedPipelineBuilderView: View {
 
             Divider()
 
-            // Applicable Sources
             VStack(alignment: .leading, spacing: 8) {
                 Text("Applicable Sources").font(.subheadline).fontWeight(.semibold)
                 HStack(spacing: 12) {
@@ -528,7 +506,6 @@ public struct AdvancedPipelineBuilderView: View {
 
             Divider()
 
-            // Sequential Steps Builder (with fine-grained toggles)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Sequential Steps (\(viewModel.steps.count))").font(.subheadline).fontWeight(.semibold)
@@ -604,7 +581,6 @@ public struct AdvancedPipelineBuilderView: View {
                     }
                 }
 
-                // Add Step Controls
                 HStack(spacing: 10) {
                     Menu {
                         ForEach(TargetFormat.allCases) { fmt in
@@ -672,8 +648,6 @@ private struct CommandOutputBadge: View {
     }
 }
 
-// MARK: - Simple Command Step ViewModel & Sheet
-
 @MainActor
 public final class SimpleCommandStepViewModel: ObservableObject {
     @Published public var command: String = ""
@@ -700,7 +674,6 @@ public struct SimpleCommandStepSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Header
             HStack {
                 Text("Add Custom Command")
                     .font(.headline)
@@ -716,7 +689,6 @@ public struct SimpleCommandStepSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Output Mode Picker
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Output Mode:")
                             .font(.caption)
@@ -731,7 +703,6 @@ public struct SimpleCommandStepSheet: View {
                         .labelsHidden()
                     }
 
-                    // Command input
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Command Template:")
                             .font(.caption)
@@ -747,7 +718,6 @@ public struct SimpleCommandStepSheet: View {
                         .font(.system(size: 12, design: .monospaced))
                     }
 
-                    // Quick Insert Chips
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Insert:")
                             .font(.caption)
@@ -794,7 +764,6 @@ public struct SimpleCommandStepSheet: View {
                             .foregroundColor(.secondary)
                     }
 
-                    // Live Validation Warning Banner
                     let validation = PipelineBuilderHelper.validateCommandTemplate(viewModel.command)
                     let hasNonEmptyCommand = !viewModel.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     if !validation.isValid,
@@ -813,7 +782,6 @@ public struct SimpleCommandStepSheet: View {
                         .cornerRadius(6)
                     }
 
-                    // Output Format Selection (File mode only)
                     if viewModel.outputMode == .file {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Output Format:")
@@ -843,7 +811,6 @@ public struct SimpleCommandStepSheet: View {
 
             Divider()
 
-            // Footer
             HStack {
                 Spacer()
                 Button("Add Step") {
@@ -864,8 +831,6 @@ public struct SimpleCommandStepSheet: View {
         .frame(width: 480, height: 440)
     }
 }
-
-// MARK: - Advanced Command Step Builder ViewModel & Sheet
 
 @MainActor
 public final class CommandStepBuilderViewModel: ObservableObject {
@@ -931,7 +896,6 @@ public struct CommandStepBuilderSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Header
             HStack {
                 Text("Add Terminal Command Step")
                     .font(.headline)
@@ -947,7 +911,6 @@ public struct CommandStepBuilderSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Output Mode Picker
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Output Mode:")
                             .font(.caption)
@@ -961,7 +924,6 @@ public struct CommandStepBuilderSheet: View {
                         .labelsHidden()
                     }
 
-                    // Placeholder Chips
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Dynamic Placeholders (Click to Copy):")
@@ -1003,7 +965,6 @@ public struct CommandStepBuilderSheet: View {
                             .foregroundColor(.secondary)
                     }
 
-                    // Command
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Shell Command Template:")
                             .font(.caption)
@@ -1013,7 +974,6 @@ public struct CommandStepBuilderSheet: View {
                             .font(.system(size: 12, design: .monospaced))
                     }
 
-                    // Custom Arguments
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Custom Arguments (optional):")
                             .font(.caption)
@@ -1024,7 +984,6 @@ public struct CommandStepBuilderSheet: View {
                     }
 
                     if viewModel.outputMode == .file {
-                        // Direct Output Toggle
                         VStack(alignment: .leading, spacing: 6) {
                             Toggle("Is File Already Output During Execute?", isOn: $viewModel.isDirectOutput)
                                 .font(.subheadline)
@@ -1037,7 +996,6 @@ public struct CommandStepBuilderSheet: View {
                             .foregroundColor(.secondary)
                         }
 
-                        // Expected Output Path
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text("Expected Output Path:")
@@ -1059,7 +1017,6 @@ public struct CommandStepBuilderSheet: View {
                         }
                     }
 
-                    // Working Directory
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Working Directory (optional, defaults to file dir):")
                             .font(.caption)
@@ -1069,7 +1026,6 @@ public struct CommandStepBuilderSheet: View {
                             .font(.system(size: 12, design: .monospaced))
                     }
 
-                    // On Error Command
                     VStack(alignment: .leading, spacing: 4) {
                         Text("On Error Command (optional, triggered if exitCode != 0):")
                             .font(.caption)
@@ -1098,7 +1054,6 @@ public struct CommandStepBuilderSheet: View {
 
             Divider()
 
-            // Footer
             HStack {
                 Spacer()
                 Button("Add Step") {

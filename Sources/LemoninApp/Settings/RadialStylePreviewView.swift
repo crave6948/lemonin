@@ -1,7 +1,6 @@
 import SwiftUI
 import LemoninCore
 
-/// @MainActor choreography controller driving the 5-step side-by-side radial style preview.
 @MainActor
 public final class RadialStylePreviewController: ObservableObject {
     public static let stepCount: Int = 5
@@ -50,7 +49,6 @@ public final class RadialStylePreviewController: ObservableObject {
         loopTask = nil
     }
 
-    /// Applies one of the 5 deterministic choreography steps without triggering sound feedback.
     public func applyStep(_ step: Int) {
         let normalizedStep = ((step % Self.stepCount) + Self.stepCount) % Self.stepCount
         currentStep = normalizedStep
@@ -62,7 +60,6 @@ public final class RadialStylePreviewController: ObservableObject {
 
         switch normalizedStep {
         case 0:
-            // Step 0: Main layer, hovering parent slice index 0 (PDF)
             concentricViewModel.navigationLevel = .main
             concentricViewModel.hoveredIndex = 0
             concentricViewModel.hoveredSubIndex = nil
@@ -76,7 +73,6 @@ public final class RadialStylePreviewController: ObservableObject {
             drillDownCursorPosition = parentPos
 
         case 1:
-            // Step 1: Sub-layer activated on parent index 0 (PDF), no sub-option hovered yet
             activateSubLayer(on: concentricViewModel)
             concentricViewModel.hoveredSubIndex = nil
 
@@ -88,7 +84,6 @@ public final class RadialStylePreviewController: ObservableObject {
             drillDownCursorPosition = parentPos
 
         case 2:
-            // Step 2: Hover sub-option 0 (1/pdf)
             ensureSubLayerActive()
             concentricViewModel.hoveredSubIndex = 0
             drillDownViewModel.hoveredSubIndex = 0
@@ -107,7 +102,6 @@ public final class RadialStylePreviewController: ObservableObject {
             )
 
         case 3:
-            // Step 3: Hover sub-option 1 (All/pdf)
             ensureSubLayerActive()
             concentricViewModel.hoveredSubIndex = 1
             drillDownViewModel.hoveredSubIndex = 1
@@ -126,7 +120,6 @@ public final class RadialStylePreviewController: ObservableObject {
             )
 
         case 4:
-            // Step 4: Concentric stays on sub-option 1; Drill-down hovers dedicated Back slice (index 2)
             ensureSubLayerActive()
             concentricViewModel.hoveredSubIndex = 1
             drillDownViewModel.hoveredSubIndex = 2
@@ -192,7 +185,6 @@ public final class RadialStylePreviewController: ObservableObject {
     }
 }
 
-/// Side-by-side animated comparison preview for choosing between Concentric Ring and Drill-down Sub-pie.
 @MainActor
 public struct RadialStyleComparisonPreview: View {
     @Binding public var selectedStyle: RadialMenuStyle
@@ -249,7 +241,6 @@ public struct RadialStyleComparisonPreview: View {
             selectStyle(style)
         }) {
             VStack(alignment: .leading, spacing: 8) {
-                // Radio Indicator Header
                 HStack(spacing: 6) {
                     Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
                         .font(.system(size: 13, weight: .semibold))
@@ -263,7 +254,6 @@ public struct RadialStyleComparisonPreview: View {
                     Spacer(minLength: 0)
                 }
 
-                // Scaled Real LemonRadialView + Backdrop + Virtual Cursor
                 ZStack {
                     PreviewBackdrop()
 

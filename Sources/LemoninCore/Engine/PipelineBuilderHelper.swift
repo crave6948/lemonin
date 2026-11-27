@@ -1,24 +1,17 @@
 import Foundation
 
-/// Pure domain helper for pipeline creation, validation, step compatibility, and summary generation.
 public struct PipelineBuilderHelper: Sendable {
 
-    // MARK: - Advanced Pipeline Detection
-
-    /// Detects whether a pipeline requires Advanced Mode (power features) or fits within Simple Mode.
     public static func isAdvancedPipeline(_ pipeline: ConversionPipeline?) -> Bool {
         guard let pipeline = pipeline else { return false }
         return isAdvancedPipeline(pipeline)
     }
 
-    /// Detects whether a pipeline requires Advanced Mode.
     public static func isAdvancedPipeline(_ pipeline: ConversionPipeline) -> Bool {
-        // 1. Non-standard shell interpreter
         if pipeline.shellInterpreter != "/bin/zsh" {
             return true
         }
 
-        // 2. Advanced command step configurations
         for step in pipeline.steps {
             if case .runCommand(let config) = step.kind {
                 if config.isDirectOutput {
@@ -36,7 +29,6 @@ public struct PipelineBuilderHelper: Sendable {
             }
         }
 
-        // 3. Multi-save chaining: intermediate convert step has saveOutput == true followed by another convert step
         let steps = pipeline.steps
         for i in 0..<steps.count {
             if case .convert(_, let saveOutput) = steps[i].kind, saveOutput {
@@ -51,12 +43,6 @@ public struct PipelineBuilderHelper: Sendable {
         return false
     }
 
-    // MARK: - Simple Mode Normalization
-
-    /// Normalizes steps built in Simple Mode:
-    /// Intermediate convert steps are forced to `saveOutput = false`.
-    /// The final convert step is set to `saveOutput = true` unless the pipeline ends with
-    /// clipboard-only action (no reveal in Finder or open with default app).
     public static func normalizeSimpleModeSteps(_ steps: [PipelineStep]) -> [PipelineStep] {
         var convertIndices: [Int] = []
         for (idx, step) in steps.enumerated() {
@@ -69,7 +55,6 @@ public struct PipelineBuilderHelper: Sendable {
             return steps
         }
 
-        // Check if pipeline contains copyToClipboard without revealInFinder or openWithDefaultApp
         let hasClipboard = steps.contains { step in
             if case .action(let action) = step.kind {
                 return action == .copyToClipboard
@@ -104,8 +89,6 @@ public struct PipelineBuilderHelper: Sendable {
         return normalized
     }
 
-    // MARK: - Step Compatibility
-
     public struct CompatibleNextOptions: Equatable, Sendable {
         public let allowedFormats: [TargetFormat]
         public let allowedActions: [PipelineAction]
@@ -125,7 +108,6 @@ public struct PipelineBuilderHelper: Sendable {
         }
     }
 
-    /// Evaluates currently added steps and returns compatible next steps.
     public static func compatibleNextSteps(
         for currentSteps: [PipelineStep],
         sourceCategories: [SourceCategory]
@@ -136,7 +118,6 @@ public struct PipelineBuilderHelper: Sendable {
         })
         let remainingActions = PipelineAction.allCases.filter { !existingActions.contains($0) }
 
-        // Case 1: Empty steps
         if currentSteps.isEmpty {
             let categories = sourceCategories.isEmpty ? [SourceCategory.image, .pdf, .video, .text] : sourceCategories
             var seen = Set<TargetFormat>()
@@ -162,7 +143,6 @@ public struct PipelineBuilderHelper: Sendable {
 
         switch lastStep.kind {
         case .action:
-            // After an action step, only further remaining actions compatible with the artifact state can be chained
             let lastNonActionStep = currentSteps.last {
                 if case .action = $0.kind { return false }
                 return true
@@ -224,9 +204,6 @@ public struct PipelineBuilderHelper: Sendable {
         }
     }
 
-    // MARK: - Result Summary
-
-    /// Generates a plain-English explanation of the pipeline's outcome.
     public static func generateResultSummary(
         for steps: [PipelineStep],
         sourceCategories: [SourceCategory] = []
@@ -274,12 +251,10 @@ public struct PipelineBuilderHelper: Sendable {
             return "No operation configured."
         }
 
-        // Capitalize the first phrase if needed
         let first = parts[0]
         let capitalizedFirst = first.prefix(1).uppercased() + first.dropFirst()
         parts[0] = String(capitalizedFirst)
 
-        // Make subsequent parts lowercase if appropriate (e.g. "Runs custom command" -> "runs custom command" if not first)
         for i in 1..<parts.count {
             let part = parts[i]
             if part.hasPrefix("Runs ") || part.hasPrefix("Saves ") || part.hasPrefix("Converts ") {
@@ -289,8 +264,6 @@ public struct PipelineBuilderHelper: Sendable {
 
         return parts.joined(separator: ", ") + "."
     }
-
-    // MARK: - Command Validation
 
     public struct CommandValidationResult: Equatable, Sendable {
         public let isValid: Bool
@@ -304,7 +277,6 @@ public struct PipelineBuilderHelper: Sendable {
         }
     }
 
-    /// Validates a command template for simple mode usage.
     public static func validateCommandTemplate(_ command: String) -> CommandValidationResult {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -340,7 +312,6 @@ public struct PipelineBuilderHelper: Sendable {
         )
     }
 
-    /// Creates a CommandStepConfig from simple mode inputs.
     public static func makeSimpleCommandConfig(
         command: String,
         targetExtension: String?,
@@ -370,10 +341,7 @@ public struct PipelineBuilderHelper: Sendable {
     }
 }
 
-// MARK: - TargetFormat Extension
-
 extension TargetFormat {
-    /// Maps a TargetFormat to its primary SourceCategory.
     public var correspondingSourceCategory: SourceCategory {
         switch self {
         case .pdf:

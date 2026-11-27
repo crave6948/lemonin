@@ -1,10 +1,7 @@
 import Foundation
 
-/// Interaction style for multi-layer slice navigation.
 public enum RadialMenuStyle: String, Codable, Sendable, CaseIterable, Identifiable {
-    /// Style A: Sub-options fan out as an outer concentric ring around the hovered parent slice.
     case concentric = "concentric"
-    /// Style B: The entire radial menu drills down into a sub-pie with a dedicated "Back" slice.
     case drillDown = "drillDown"
 
     public var id: String { rawValue }

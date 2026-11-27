@@ -3,7 +3,6 @@ import Foundation
 import LemoninApp
 import LemoninCore
 
-/// Mock permission provider for deterministic unit testing without relying on host TCC state.
 @MainActor
 private final class MockPermissionProvider: PermissionProviding {
     var isAccessibilityTrusted: Bool
@@ -46,7 +45,6 @@ private final class MockPermissionProvider: PermissionProviding {
 public enum AccessibilityPermissionGatingTests {
     public static func runAll() async throws {
         print("  Running AccessibilityPermissionGatingTests...")
-        // Ensure AppKit is initialized so FloatingOverlayPanel / NSPanel can be instantiated headlessly.
         _ = NSApplication.shared
 
         try testUntrustedStartupBlocksMonitoringAndRecording()
@@ -144,7 +142,6 @@ public enum AccessibilityPermissionGatingTests {
         assert(!monitor.isMouseMonitoringActive, "Initially untrusted: mouse monitors must be inactive")
         assert(!viewModel.isAccessibilityTrusted, "SettingsViewModel should initially show untrusted")
 
-        // Simulate user granting Accessibility in System Settings
         mockPerms.isAccessibilityTrusted = true
         mockPerms.isInputMonitoringGranted = true
         _ = monitor.refreshPermissionAndTriggerState()
@@ -155,7 +152,6 @@ public enum AccessibilityPermissionGatingTests {
         assert(viewModel.isAccessibilityTrusted, "SettingsViewModel must automatically receive trusted update from monitor")
         assert(viewModel.canUseCustomKeybind, "SettingsViewModel.canUseCustomKeybind must update automatically")
 
-        // Simulate user revoking Accessibility in System Settings
         mockPerms.isAccessibilityTrusted = false
         _ = monitor.refreshPermissionAndTriggerState()
 
@@ -181,7 +177,7 @@ public enum AccessibilityPermissionGatingTests {
             workspaceManager: MockWorkspaceManager(),
             permissionProvider: mockPerms,
             accessibilityNotificationName: testNotification,
-            accessibilityRefreshDelayNanoseconds: 60_000_000 // 60ms delayed follow-up check
+            accessibilityRefreshDelayNanoseconds: 60_000_000
         )
         defer { monitor.stop() }
 
@@ -194,18 +190,14 @@ public enum AccessibilityPermissionGatingTests {
         monitor.start()
         assert(!monitor.isMouseMonitoringActive, "Must start with mouse monitoring off")
 
-        // Post test-scoped distributed notification *before* trust flips to simulate macOS TCC lag
-        // without broadcasting the system-wide `com.apple.accessibility.api` notification to other apps.
         DistributedNotificationCenter.default().post(
             name: testNotification,
             object: nil
         )
 
-        // Flip trust slightly after notification delivery, before the 60ms debounced re-check fires.
         try await Task.sleep(nanoseconds: 15_000_000)
         mockPerms.isAccessibilityTrusted = true
 
-        // Wait for the debounced follow-up refresh to run on MainActor.
         try await Task.sleep(nanoseconds: 150_000_000)
 
         assert(monitor.isMouseMonitoringActive, "Debounced accessibility notification handler must enable mouse monitoring after delayed TCC flip")
@@ -269,11 +261,9 @@ public enum AccessibilityPermissionGatingTests {
         monitor.start()
         assert(monitor.isMouseMonitoringActive, "Trusted startup must activate mouse monitoring")
 
-        // Present overlay directly to simulate an active visible radial menu when Accessibility is revoked
         _ = monitor.overlayPanel.present(at: CGPoint(x: 200, y: 200))
         assert(monitor.overlayPanel.isVisible, "Overlay panel should be visible prior to revocation")
 
-        // Revoke Accessibility while overlay is visible
         mockPerms.isAccessibilityTrusted = false
         _ = monitor.refreshPermissionAndTriggerState()
 
@@ -309,12 +299,10 @@ public enum AccessibilityPermissionGatingTests {
         monitor.start()
         assert(viewModel.canUseCustomKeybind, "Should initially allow custom keybind")
 
-        // Simulate Settings being mid-recording when permission is revoked via monitor publish
         viewModel.isRecordingKeybind = true
         mockPerms.isAccessibilityTrusted = false
         _ = monitor.refreshPermissionAndTriggerState()
 
-        // Allow deferred Combine cancel hop to run on main queue
         try await Task.sleep(nanoseconds: 30_000_000)
 
         assert(!viewModel.isAccessibilityTrusted, "SettingsViewModel must reflect revocation")
@@ -343,7 +331,7 @@ public enum AccessibilityPermissionGatingTests {
             preferences: prefs,
             dragMonitor: monitor,
             permissionProvider: mockPerms,
-            pollingIntervalNanoseconds: 30_000_000 // 30ms for fast test
+            pollingIntervalNanoseconds: 30_000_000
         )
         defer { viewModel.stopPermissionPolling() }
 
@@ -351,7 +339,6 @@ public enum AccessibilityPermissionGatingTests {
         viewModel.startPermissionPolling()
         assert(viewModel.isPermissionPollingActive, "Polling should be active after startPermissionPolling()")
 
-        // Flip permission without posting any notification (simulates side-by-side System Settings toggle)
         mockPerms.isAccessibilityTrusted = true
         mockPerms.isInputMonitoringGranted = true
 
@@ -361,7 +348,6 @@ public enum AccessibilityPermissionGatingTests {
         assert(viewModel.canUseCustomKeybind, "Polling must detect event tap availability")
         assert(monitor.isMouseMonitoringActive, "Polling refresh must reconcile GlobalDragMonitor")
 
-        // Once granted and unchanged, subsequent polling ticks must NOT repeatedly invoke CGEvent.tapCreate probe
         let probeCountAfterGrant = mockPerms.probeEventTapCallCount
         try await Task.sleep(nanoseconds: 120_000_000)
         assert(
@@ -369,7 +355,6 @@ public enum AccessibilityPermissionGatingTests {
             "Polling should not churn CGEvent.tapCreate probes when permission state is already granted and unchanged (was \(probeCountAfterGrant), now \(mockPerms.probeEventTapCallCount))"
         )
 
-        // Stop polling and verify changes are no longer polled
         viewModel.stopPermissionPolling()
         assert(!viewModel.isPermissionPollingActive, "Polling must report inactive after stopPermissionPolling()")
 
@@ -466,7 +451,6 @@ public enum AccessibilityPermissionGatingTests {
 
         monitor.start()
 
-        // Simulate an active Shift-drag overlay in default Shift mode (no CGEventTap installed).
         let sampleFile = URL(fileURLWithPath: "/tmp/sample.mp4")
         let center = CGPoint(x: 240, y: 240)
         monitor.stateMachine.handleDragStarted(fileURLs: [sampleFile], isTriggerActive: true, mouseLocation: center)
@@ -480,7 +464,6 @@ public enum AccessibilityPermissionGatingTests {
         assert(monitor.stateMachine.isOverlayActive, "State machine should be in active overlay")
         assert(monitor.overlayPanel.isVisible, "Overlay panel should be visible")
 
-        // Simulate macOS drag spring-loading activating Lemonin mid-drag.
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         try await Task.sleep(nanoseconds: 50_000_000)
 
@@ -490,7 +473,6 @@ public enum AccessibilityPermissionGatingTests {
         )
         assert(monitor.stateMachine.isOverlayActive, "Overlay should remain active while Shift is still held")
 
-        // Simulate releasing Shift mid-drag -> overlay must dismiss cleanly.
         monitor.handlePassiveFlagsChanged(
             keyCode: TriggerKey.leftShift.keyCode,
             flagsRawValue: 0,
@@ -500,7 +482,6 @@ public enum AccessibilityPermissionGatingTests {
         assert(!monitor.stateMachine.isOverlayActive, "Releasing Shift after didBecomeActive must deactivate overlay state")
         assert(monitor.overlayPanel.ignoresMouseEvents, "Dismissing mid-drag must disable overlay hit-testing immediately")
 
-        // Wait for the 0.12s fade-out animation to order the panel out.
         try await Task.sleep(nanoseconds: 250_000_000)
         assert(!monitor.overlayPanel.isVisible, "Overlay panel must order out after Shift release")
     }

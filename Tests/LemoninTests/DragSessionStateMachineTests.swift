@@ -49,7 +49,6 @@ public enum DragSessionStateMachineTests {
         assert(sm.isDragging, "isDragging must be true in draggingWithoutTrigger state")
         assert(sm.currentFileURLs == dummyURLs, "Current file URLs should match")
 
-        // Also verify isDragging across text drag states
         var textSM = DragSessionStateMachine()
         textSM.handleDragStarted(payload: .text("hello"), isTriggerActive: false, mouseLocation: initialPoint)
         assert(textSM.isDragging && !textSM.isOverlayActive, "isDragging must be true in draggingTextWithoutTrigger")
@@ -82,12 +81,10 @@ public enum DragSessionStateMachineTests {
         sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: false, mouseLocation: dragPoint)
         assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "State should be draggingWithoutTrigger")
 
-        // Activate trigger
         sm.handleTriggerActivated(mouseLocation: shiftPoint)
         assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: shiftPoint, hoveredSlice: nil), "State should transition to activeOverlay with shiftPoint as center")
         assert(sm.isOverlayActive, "Overlay should now be active")
 
-        // Deactivate trigger
         sm.handleTriggerDeactivated()
         assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "State should return to draggingWithoutTrigger when trigger is released")
         assert(!sm.isOverlayActive, "Overlay should be dismissed")
@@ -100,7 +97,6 @@ public enum DragSessionStateMachineTests {
 
         sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: false, mouseLocation: startPoint)
 
-        // Rapid trigger toggling 10 times in a row
         for i in 0..<10 {
             let loc = CGPoint(x: 250 + i, y: 250 + i)
             sm.handleTriggerActivated(mouseLocation: loc)
@@ -118,21 +114,18 @@ public enum DragSessionStateMachineTests {
         let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.jpg")]
         let center = CGPoint(x: 140, y: 140)
         let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
-        let slices: [TargetFormat] = [.png, .webp, .pdf, .tiff] // 4 slices
+        let slices: [TargetFormat] = [.png, .webp, .pdf, .tiff]
 
         sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
 
-        // Move into slice 0 (North-East quadrant)
         let slice0Point = CGPoint(x: center.x + 60, y: center.y - 60)
         sm.handleMouseMoved(to: slice0Point, geometry: geometry, sliceCount: slices.count)
         assert(sm.hoveredSliceIndex == 0, "Hovered slice must be 0")
 
-        // Move into slice 2 (South-West quadrant)
         let slice2Point = CGPoint(x: center.x - 60, y: center.y + 60)
         sm.handleMouseMoved(to: slice2Point, geometry: geometry, sliceCount: slices.count)
         assert(sm.hoveredSliceIndex == 2, "Hovered slice must be 2")
 
-        // Move back to center hub (distance < innerRadius)
         let hubPoint = CGPoint(x: center.x + 10, y: center.y + 10)
         sm.handleMouseMoved(to: hubPoint, geometry: geometry, sliceCount: slices.count)
         assert(sm.hoveredSliceIndex == nil, "Hovered slice must be nil inside center hub")
@@ -147,16 +140,13 @@ public enum DragSessionStateMachineTests {
 
         sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
 
-        // Hover over slice 1 (South-East)
         let slice1Point = CGPoint(x: center.x + 60, y: center.y + 60)
         sm.handleMouseMoved(to: slice1Point, geometry: geometry, sliceCount: slices.count)
         assert(sm.hoveredSliceIndex == 1, "Must hover slice 1")
 
-        // Release mouse
         sm.handleMouseUp(at: slice1Point, availableSlices: slices, geometry: geometry)
         assert(sm.state == .converting(fileURLs: dummyURLs, target: .webp), "State must transition to converting with target webp")
 
-        // Complete conversion
         sm.finishConverting()
         assert(sm.state == .idle, "State must reset to idle after conversion")
     }
@@ -170,7 +160,6 @@ public enum DragSessionStateMachineTests {
 
         sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
 
-        // Mouse released in center hub
         sm.handleMouseUp(at: center, availableSlices: slices, geometry: geometry)
         assert(sm.state == .idle, "Releasing mouse in center hub must cancel and reset to .idle")
     }
@@ -184,7 +173,6 @@ public enum DragSessionStateMachineTests {
 
         sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: true, mouseLocation: center)
 
-        // Mouse released far away
         let farPoint = CGPoint(x: 500, y: 500)
         sm.handleMouseUp(at: farPoint, availableSlices: slices, geometry: geometry)
         assert(sm.state == .idle, "Releasing mouse outside menu must cancel and reset to .idle")
@@ -201,11 +189,9 @@ public enum DragSessionStateMachineTests {
         let dummyURLs = [URL(fileURLWithPath: "/tmp/sample.png")]
         let point = CGPoint(x: 150, y: 150)
 
-        // Calling handleTriggerActivated from .idle without URLs should remain idle
         sm.handleTriggerActivated(mouseLocation: point)
         assert(sm.state == .idle, "handleTriggerActivated without URLs from idle must remain .idle")
 
-        // Calling handleTriggerActivated from .idle with URLs should enter .activeOverlay
         sm.handleTriggerActivated(mouseLocation: point, fileURLs: dummyURLs)
         assert(sm.state == .activeOverlay(fileURLs: dummyURLs, centerPoint: point, hoveredSlice: nil), "handleTriggerActivated with URLs from idle must transition to .activeOverlay")
         assert(sm.isOverlayActive, "Overlay must be active")
@@ -254,7 +240,6 @@ public enum DragSessionStateMachineTests {
     }
 
     private static func testAllowedSourceApplicationCustomAllowlist() {
-        // Finder must always be allowed even when allowedBundleIdentifiers is empty or excludes Finder
         assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.apple.finder", allowedBundleIdentifiers: []), "Finder must be allowed even with empty allowlist")
         assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "COM.APPLE.FINDER", allowedBundleIdentifiers: ["com.apple.Safari"]), "Case-variant Finder must be allowed even when omitted from allowlist")
 
@@ -268,7 +253,6 @@ public enum DragSessionStateMachineTests {
         assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "   ", allowedBundleIdentifiers: allowlist), "Whitespace bundle ID must be rejected even if allowlist contains whitespace")
         assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: nil, allowedBundleIdentifiers: allowlist), "Nil bundle ID must be rejected")
 
-        // evaluateDragCandidate with custom allowlist
         let localPNG = URL(fileURLWithPath: "/tmp/photo.png")
         let remotePNG = URL(string: "https://example.com/photo.png")!
 
@@ -339,7 +323,6 @@ public enum DragSessionStateMachineTests {
         let mixed = [remotePNG, unknownZIP, validPNG, dataURL, validPDF, validTXT]
         assert(DragSessionStateMachine.filterConvertibleFileURLs(mixed) == [validPNG, validPDF, validTXT], "Mixed array must keep only valid local convertible file URLs")
 
-        // Verify DragTargetView.configure also filters non-file and unsupported URLs
         let targetView = DragTargetView()
         var dropTriggered = false
         targetView.configure(
@@ -397,7 +380,6 @@ public enum DragSessionStateMachineTests {
         )
         assert(remotePayload.isEmpty, "Remote web URL payload must return empty URLs")
 
-        // State machine rejection of non-file / remote URLs
         var sm = DragSessionStateMachine()
         sm.handleDragStarted(fileURLs: [remotePNG], isTriggerActive: true, mouseLocation: .zero)
         assert(sm.state == .idle && !sm.isOverlayActive, "handleDragStarted with remote URL must stay .idle")
@@ -457,15 +439,12 @@ public enum DragSessionStateMachineTests {
             SubSliceOption(id: "sub_pdf_merge", displayName: "All/pdf", systemImageName: "doc.on.doc", action: .mergePDF)
         ]
 
-        // 1. Active main-layer dwell timer cancelled before firing must not transition to .subLayer,
-        //    while preserving hoveredIndex for drop completion.
         let vm = LemonRadialViewModel(dwellDuration: 0.02)
         var dwellFired = false
         vm.onDwellTriggered = { _ in dwellFired = true }
 
         let geometry = RadialMenuGeometry(outerRadius: 120.0, innerRadius: 42.0)
         let center = CGPoint(x: 140, y: 140)
-        // North-East quadrant hits slice 0 (.format(.pdf)), which has sub-options for multiple PNGs and arms dwellTask
         let slice0Point = CGPoint(x: center.x + 60, y: center.y - 60)
         let sampleURLs = [URL(fileURLWithPath: "/tmp/a.png"), URL(fileURLWithPath: "/tmp/b.png")]
         vm.updateCursor(at: slice0Point, center: center, geometry: geometry, items: items, sourceURLs: sampleURLs)
@@ -480,7 +459,6 @@ public enum DragSessionStateMachineTests {
         assert(vm.navigationLevel == .main, "Cancelled dwell timer must remain on .main layer")
         assert(vm.hoveredIndex == 0, "Cancelling dwell timers must preserve hoveredIndex for drop completion")
 
-        // 2. Sub-layer dwell cancellation preserves hoveredIndex, hoveredSubIndex, and .subLayer navigation.
         vm.hoveredIndex = 0
         vm.activateSubLayer(parentIndex: 0, parentItem: items[0], options: options)
         vm.hoveredSubIndex = 1
@@ -497,7 +475,6 @@ public enum DragSessionStateMachineTests {
             assertionFailure("Cancelling dwell timers must not reset navigationLevel to .main")
         }
 
-        // 3. clearHover() (used on Shift-release without drop) resets hover and navigation back to .main.
         vm.clearHover()
         assert(vm.hoveredIndex == nil, "clearHover must clear hoveredIndex")
         assert(vm.hoveredSubIndex == nil, "clearHover must clear hoveredSubIndex")

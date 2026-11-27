@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 
-/// Borderless, transparent, non-activating floating panel positioned at the cursor for the lemon radial menu.
 @MainActor
 public final class FloatingOverlayPanel: NSPanel {
     
@@ -29,8 +28,6 @@ public final class FloatingOverlayPanel: NSPanel {
     private var isDismissing: Bool = false
     private var pendingDismissCompletions: [@MainActor @Sendable () -> Void] = []
 
-    /// Positions and presents the panel centered at `screenPoint` using a subtle fade-in animation.
-    /// Returns the clamped center point of the window in screen coordinates.
     @discardableResult
     public func present(at screenPoint: CGPoint) -> CGPoint {
         presentationSessionID += 1
@@ -43,7 +40,6 @@ public final class FloatingOverlayPanel: NSPanel {
         var originX = screenPoint.x - (panelWidth / 2.0)
         var originY = screenPoint.y - (panelHeight / 2.0)
 
-        // Find containing or main screen and clamp to visible bounds
         let targetScreen = NSScreen.screens.first(where: { NSPointInRect(screenPoint, $0.frame) }) ?? NSScreen.main
         if let screen = targetScreen {
             let visible = screen.visibleFrame
@@ -64,8 +60,6 @@ public final class FloatingOverlayPanel: NSPanel {
         return CGPoint(x: originX + (panelWidth / 2.0), y: originY + (panelHeight / 2.0))
     }
 
-    /// Dismisses the panel with a fade-out animation and orders it out.
-    /// Completions are only invoked if this dismiss is not superseded by a subsequent `present(at:)`.
     public func dismiss(animated: Bool = true, completion: (@MainActor @Sendable () -> Void)? = nil) {
         guard isVisible else {
             isDismissing = false

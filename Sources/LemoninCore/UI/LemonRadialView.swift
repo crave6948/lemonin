@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// The interactive lemon-slice radial pie menu view supporting both main slices and multi-layer navigation.
 @MainActor
 public struct LemonRadialView: View {
     public let items: [LemonSliceItem]
@@ -17,7 +16,6 @@ public struct LemonRadialView: View {
 
     @ObservedObject public var viewModel: LemonRadialViewModel
 
-    /// Legacy slices accessor returning only format items for backward compatibility.
     public var slices: [TargetFormat] {
         items.compactMap {
             if case .format(let fmt) = $0 { return fmt }
@@ -31,7 +29,6 @@ public struct LemonRadialView: View {
         return []
     }
 
-    /// Returns the precomputed center-hub preview snippet for dragged text, if non-empty.
     public var centerHubPreviewText: String? {
         previewText
     }
@@ -87,14 +84,10 @@ public struct LemonRadialView: View {
         return String(result.prefix(limit)) + "…"
     }
 
-    /// Formats a compact single-line preview snippet for dragged text in the center hub.
     public static func previewSnippet(for text: String, maxLength: Int = 18) -> String {
         nonEmptyPreviewSnippet(for: text, maxLength: maxLength) ?? "Text"
     }
 
-    // MARK: - Initializers
-
-    /// Primary initializer with LemonSliceItems creating its own view model.
     public init(
         items: [LemonSliceItem],
         sourceURL: URL? = nil,
@@ -120,7 +113,6 @@ public struct LemonRadialView: View {
         )
     }
 
-    /// Primary initializer with LemonSliceItems and explicit viewModel.
     public init(
         items: [LemonSliceItem],
         sourceURL: URL? = nil,
@@ -146,7 +138,6 @@ public struct LemonRadialView: View {
         self.onCancel = onCancel
     }
 
-    /// Convenience initializer using TargetFormat slices for backward compatibility.
     public init(
         slices: [TargetFormat],
         sourceURL: URL? = nil,
@@ -169,7 +160,6 @@ public struct LemonRadialView: View {
         )
     }
 
-    /// Convenience initializer using TargetFormat slices and explicit viewModel.
     public init(
         slices: [TargetFormat],
         sourceURL: URL? = nil,
@@ -193,8 +183,6 @@ public struct LemonRadialView: View {
         )
     }
 
-    // MARK: - View Body
-
     public var body: some View {
         GeometryReader { proxy in
             let center = CGPoint(x: proxy.size.width / 2.0, y: proxy.size.height / 2.0)
@@ -212,7 +200,6 @@ public struct LemonRadialView: View {
                     }
                 }
 
-                // Center Hub (Cancel / Status indicator / Back button)
                 centerHubView(center: center)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -250,11 +237,8 @@ public struct LemonRadialView: View {
         .frame(width: RadialMenuGeometry.defaultOverlaySize, height: RadialMenuGeometry.defaultOverlaySize)
     }
 
-    // MARK: - Main Slices Layer
-
     @ViewBuilder
     private func mainSlicesView(center: CGPoint) -> some View {
-        // Outer Rind (Lemon Peel rim & Frosted Glass Backing)
         Circle()
             .strokeBorder(
                 Color(red: 1.0, green: 0.88, blue: 0.15).opacity(0.35),
@@ -267,14 +251,12 @@ public struct LemonRadialView: View {
             .frame(width: geometry.outerRadius * 2.0 + 8.0, height: geometry.outerRadius * 2.0 + 8.0)
             .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
 
-        // Lemon Slices
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             let angles = geometry.sliceAngles(index: index, totalCount: items.count)
             let isHovered = (viewModel.hoveredIndex == index)
             let sliceOffset = isHovered ? geometry.hoverOffset(index: index, totalCount: items.count, distance: 6.0) : .zero
 
             ZStack {
-                // Slice wedge shape
                 LemonSliceShape(
                     startAngle: .degrees(angles.startDegrees),
                     endAngle: .degrees(angles.endDegrees),
@@ -308,7 +290,6 @@ public struct LemonRadialView: View {
                     )
                 )
 
-                // Label text placed at mid-point
                 let labelPos = geometry.labelPosition(index: index, totalCount: items.count, center: center)
                 Text(item.displayName)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
@@ -322,14 +303,10 @@ public struct LemonRadialView: View {
         }
     }
 
-    // MARK: - Concentric Layer View (Style A)
-
     @ViewBuilder
     private func concentricLayersView(center: CGPoint, parentIndex: Int, subOptions: [SubSliceOption]) -> some View {
-        // Render inner layer
         mainSlicesView(center: center)
 
-        // Render outer concentric sub-slices
         ForEach(Array(subOptions.enumerated()), id: \.element.id) { subIndex, subOption in
             let angles = geometry.concentricSubSliceAngles(
                 parentIndex: parentIndex,
@@ -403,8 +380,6 @@ public struct LemonRadialView: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: isHovered)
         }
     }
-
-    // MARK: - Drill-Down Sub-Pie View (Style B)
 
     @ViewBuilder
     private func drillDownSubPieView(center: CGPoint, subOptions: [SubSliceOption]) -> some View {
@@ -483,8 +458,6 @@ public struct LemonRadialView: View {
         }
     }
 
-    // MARK: - Center Hub
-
     @ViewBuilder
     private func centerHubView(center: CGPoint) -> some View {
         let hubRadius = CGFloat(geometry.innerRadius - 4.0)
@@ -555,7 +528,6 @@ public struct LemonRadialView: View {
                                     .foregroundColor(.secondary)
                             }
                         } else if subIdx == subOptions.count && viewModel.radialStyle == .drillDown {
-                            // Hovering Back slice
                             Image(systemName: "arrow.uturn.backward")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.secondary)
@@ -573,8 +545,6 @@ public struct LemonRadialView: View {
             }
         }
     }
-
-    // MARK: - Gesture Handling
 
     private func handleEndedGesture(at location: CGPoint, center: CGPoint) {
         switch viewModel.navigationLevel {

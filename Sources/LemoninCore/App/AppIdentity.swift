@@ -1,6 +1,5 @@
 import Foundation
 
-/// Central runtime identity for lemonin builds (production vs. isolated test app).
 public enum AppIdentity: Sendable {
     public static let productionBundleIdentifier = "com.arako.lemonin"
     public static let testBundleIdentifier = "com.arako.lemonin.test"

@@ -28,7 +28,6 @@ struct ConversionEngineTests {
         print("  ✔ ConversionEngineTests passed.")
     }
     
-    // MARK: - Helper: Create Synthetic PNG
     private static func createSyntheticPNG(at url: URL, width: Int, height: Int) throws {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
@@ -44,11 +43,9 @@ struct ConversionEngineTests {
             fatalError("Failed to allocate CGContext for synthetic test image")
         }
         
-        // Draw yellow lemon background
         context.setFillColor(CGColor(red: 1.0, green: 0.9, blue: 0.1, alpha: 1.0))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         
-        // Draw inner dot
         context.setFillColor(CGColor(red: 0.2, green: 0.8, blue: 0.2, alpha: 1.0))
         context.fillEllipse(in: CGRect(x: 16, y: 16, width: 32, height: 32))
         
@@ -66,19 +63,15 @@ struct ConversionEngineTests {
         }
     }
     
-    // MARK: - Test Cases
-    
     private static func testImageConverter(sourcePNG: URL, tempDir: URL) async throws {
         let converter = ImageConverter()
         
-        // PNG -> JPEG
         let jpegOutput = try await converter.convert(from: sourcePNG, to: .jpeg, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: jpegOutput.path), "JPEG output must exist")
         assert(jpegOutput.pathExtension == "jpg", "Expected extension jpg, got \(jpegOutput.pathExtension)")
         let jpegSize = (try? FileManager.default.attributesOfItem(atPath: jpegOutput.path)[.size] as? Int) ?? 0
         assert(jpegSize > 0, "JPEG file size must be greater than 0")
         
-        // PNG -> TIFF
         let tiffOutput = try await converter.convert(from: sourcePNG, to: .tiff, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: tiffOutput.path), "TIFF output must exist")
         assert(tiffOutput.pathExtension == "tiff", "Expected extension tiff, got \(tiffOutput.pathExtension)")
@@ -87,7 +80,6 @@ struct ConversionEngineTests {
     private static func testPDFConverter(sourcePNG: URL, tempDir: URL) async throws {
         let pdfConverter = PDFConverter()
         
-        // Forward: PNG -> PDF
         let pdfOutput = try await pdfConverter.convert(from: sourcePNG, to: .pdf, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: pdfOutput.path), "PDF output must exist")
         assert(pdfOutput.pathExtension == "pdf", "Expected extension pdf")
@@ -96,7 +88,6 @@ struct ConversionEngineTests {
         assert(pdfDocument != nil, "PDF must be openable by PDFKit")
         assert(pdfDocument?.pageCount == 1, "PDF must have exactly 1 page")
         
-        // Reverse: PDF -> PNG
         let imageOutput = try await pdfConverter.convert(from: pdfOutput, to: .png, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: imageOutput.path), "PNG from PDF must exist")
         assert(imageOutput.pathExtension == "png", "Expected extension png")
@@ -106,26 +97,21 @@ struct ConversionEngineTests {
         let imageConverter = ImageConverter()
         let pdfConverter = PDFConverter()
         
-        // 1. PNG -> WebP
         let webpFromPNG = try await imageConverter.convert(from: sourcePNG, to: .webp, destinationFolder: tempDir)
         try verifyWebPMagicHeader(url: webpFromPNG)
         
-        // 2. JPEG -> WebP
         let jpegURL = try await imageConverter.convert(from: sourcePNG, to: .jpeg, destinationFolder: tempDir)
         let webpFromJPEG = try await imageConverter.convert(from: jpegURL, to: .webp, destinationFolder: tempDir)
         try verifyWebPMagicHeader(url: webpFromJPEG)
         
-        // 3. HEIC -> WebP
         let heicURL = try await imageConverter.convert(from: sourcePNG, to: .heic, destinationFolder: tempDir)
         let webpFromHEIC = try await imageConverter.convert(from: heicURL, to: .webp, destinationFolder: tempDir)
         try verifyWebPMagicHeader(url: webpFromHEIC)
         
-        // 4. PDF -> WebP
         let pdfURL = try await pdfConverter.convert(from: sourcePNG, to: .pdf, destinationFolder: tempDir)
         let webpFromPDF = try await pdfConverter.convert(from: pdfURL, to: .webp, destinationFolder: tempDir)
         try verifyWebPMagicHeader(url: webpFromPDF)
         
-        // 5. Read-only destination folder -> fileWriteFailed
         let readOnlyDir = tempDir.appendingPathComponent("read_only_webp")
         try FileManager.default.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDir.path)
@@ -137,7 +123,6 @@ struct ConversionEngineTests {
             _ = try await imageConverter.convert(from: sourcePNG, to: .webp, destinationFolder: readOnlyDir)
             assertionFailure("Converting WebP to read-only folder must throw fileWriteFailed")
         } catch ConversionError.fileWriteFailed {
-            // Expected
         } catch {
             assertionFailure("Expected ConversionError.fileWriteFailed, got \(error)")
         }
@@ -181,7 +166,6 @@ struct ConversionEngineTests {
     private static func testErrorHandling(tempDir: URL) async throws {
         let engine = ConversionEngine()
         
-        // 1. Missing file -> .sourceFileNotFound
         let missingURL = tempDir.appendingPathComponent("non_existent_file.png")
         do {
             _ = try await engine.convert(from: missingURL, to: .jpeg, destinationFolder: tempDir)
@@ -190,7 +174,6 @@ struct ConversionEngineTests {
             assert(error == .sourceFileNotFound(missingURL), "Expected sourceFileNotFound error, got \(error)")
         }
         
-        // 2. Unsupported conversion -> .unsupportedConversion
         let zipFile = tempDir.appendingPathComponent("archive.zip")
         try "fake zip data".write(to: zipFile, atomically: true, encoding: .utf8)
         do {
@@ -211,7 +194,6 @@ struct ConversionEngineTests {
             assert(error == .unsupportedConversion(from: .text, to: .mp4), "Expected unsupportedConversion(from: .text, to: .mp4), got \(error)")
         }
         
-        // 3. Corrupted image -> .corruptedInputFile
         let corruptPNG = tempDir.appendingPathComponent("corrupted.png")
         try "Not a real png image content".write(to: corruptPNG, atomically: true, encoding: .utf8)
         do {

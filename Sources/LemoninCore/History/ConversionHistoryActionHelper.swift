@@ -1,13 +1,11 @@
 import Foundation
 
-/// Action to perform when repeating a conversion from recent history.
 public enum ConversionHistoryRepeatAction: Sendable, Equatable {
     case format(TargetFormat)
     case mergePDF
     case pipeline(ConversionPipeline)
 }
 
-/// Menu option descriptor for a single repeat format or pipeline choice.
 public struct ConversionHistoryRepeatOption: Sendable, Equatable {
     public let title: String
     public let action: ConversionHistoryRepeatAction
@@ -24,7 +22,6 @@ public struct ConversionHistoryRepeatOption: Sendable, Equatable {
     }
 }
 
-/// Describes the Repeat submenu state for a single history entry.
 public struct ConversionHistoryRepeatDescriptor: Sendable, Equatable {
     public let isAvailable: Bool
     public let menuTitle: String
@@ -54,7 +51,6 @@ public struct ConversionHistoryRepeatDescriptor: Sendable, Equatable {
     }
 }
 
-/// Errors thrown while repeating a conversion from history.
 public enum ConversionHistoryRepeatError: Error, LocalizedError, Sendable, Equatable {
     case sourceUnavailable
     case sourceNotFound(URL)
@@ -78,7 +74,6 @@ public enum ConversionHistoryRepeatError: Error, LocalizedError, Sendable, Equat
     }
 }
 
-/// Descriptor representing a recent conversion menu entry and its action state.
 public struct ConversionHistoryMenuEntry: Sendable, Equatable {
     public let title: String
     public let toolTip: String
@@ -136,10 +131,8 @@ public struct ConversionHistoryMenuEntry: Sendable, Equatable {
     }
 }
 
-/// Pure testable helper for building recent history menu state and dispatching workspace/history actions.
 @MainActor
 public enum ConversionHistoryActionHelper {
-    /// Builds menu entry descriptors from the current history items.
     public static func menuEntries(
         from historyManager: ConversionHistoryManager,
         engine: ConversionEngine = ConversionEngine(),
@@ -156,7 +149,6 @@ public enum ConversionHistoryActionHelper {
         }
     }
 
-    /// Computes available repeat options (same conversion + alternative formats/pipelines) for a history item.
     public static func repeatDescriptor(
         for item: ConversionHistoryItem,
         engine: ConversionEngine = ConversionEngine(),
@@ -295,7 +287,6 @@ public enum ConversionHistoryActionHelper {
         return []
     }
 
-    /// Executes a repeat conversion (same action or new format/pipeline) on the history item's recorded source file(s).
     @discardableResult
     public static func repeatHistoryItem(
         _ item: ConversionHistoryItem,
@@ -398,7 +389,6 @@ public enum ConversionHistoryActionHelper {
         return recordedItems
     }
 
-    /// Opens the converted output file if it still exists on disk.
     @discardableResult
     public static func openHistoryItem(
         outputURL: URL,
@@ -411,7 +401,6 @@ public enum ConversionHistoryActionHelper {
         return workspaceManager.open(outputURL)
     }
 
-    /// Reveals the converted output file in Finder if it still exists on disk.
     @discardableResult
     public static func revealHistoryItem(
         outputURL: URL,
@@ -425,7 +414,6 @@ public enum ConversionHistoryActionHelper {
         return true
     }
 
-    /// Clears all recorded history items from the manager and persistent storage.
     public static func clearHistory(using historyManager: ConversionHistoryManager) {
         historyManager.clear()
     }

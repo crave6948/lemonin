@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# scripts/build_app.sh
-# Builds lemonin as a standalone macOS .app bundle (production or isolated --test variant)
-
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_DIR}"
 
@@ -56,11 +53,9 @@ echo "🍋 Creating macOS Application Bundle at ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
-# Copy executable
 cp "${RELEASE_BIN}" "${MACOS_DIR}/${EXECUTABLE_NAME}"
 chmod +x "${MACOS_DIR}/${EXECUTABLE_NAME}"
 
-# Copy Resources (AppIcon.icns or AppIconTest.icns)
 if [[ ! -f "${ICON_SRC}" ]]; then
     echo "🍋 Generating ${ICON_NAME}.icns..."
     if [[ ${IS_TEST_BUILD} -eq 1 ]]; then
@@ -74,7 +69,6 @@ if [[ -f "${ICON_SRC}" ]]; then
     cp "${ICON_SRC}" "${RESOURCES_DIR}/${ICON_NAME}.icns"
 fi
 
-# Copy cwebp binary to Resources/bin/cwebp
 CWEBP_SRC="${REPO_DIR}/Resources/bin/cwebp"
 if [[ ! -f "${CWEBP_SRC}" ]]; then
     echo "❌ Error: Required standalone cwebp binary not found at ${CWEBP_SRC}." >&2
@@ -85,7 +79,6 @@ mkdir -p "${RESOURCES_DIR}/bin"
 cp "${CWEBP_SRC}" "${RESOURCES_DIR}/bin/cwebp"
 chmod +x "${RESOURCES_DIR}/bin/cwebp"
 
-# Generate Info.plist
 cat <<EOF > "${CONTENTS_DIR}/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

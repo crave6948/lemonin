@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// A custom SwiftUI Shape representing an individual annular wedge/slice of the lemon.
 public struct LemonSliceShape: Shape, Sendable {
     public var startAngle: Angle
     public var endAngle: Angle
@@ -33,7 +32,6 @@ public struct LemonSliceShape: Shape, Sendable {
         var path = Path()
         let center = CGPoint(x: rect.midX, y: rect.midY)
 
-        // Arc along outer edge from startAngle to endAngle (clockwise in screen coordinates)
         path.addArc(
             center: center,
             radius: outerRadius,
@@ -42,7 +40,6 @@ public struct LemonSliceShape: Shape, Sendable {
             clockwise: false
         )
 
-        // Arc along inner edge from endAngle back to startAngle (counterclockwise)
         path.addArc(
             center: center,
             radius: innerRadius,

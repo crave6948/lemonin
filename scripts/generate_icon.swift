@@ -3,9 +3,6 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// scripts/generate_icon.swift
-// Generates native macOS AppIcon.icns (production) or AppIconTest.icns (--test) using CoreGraphics and iconutil.
-
 enum IconVariant {
     case production
     case test
@@ -44,18 +41,14 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
 
     ctx.saveGState()
 
-    // Dimensions
     let rect = CGRect(x: 0, y: 0, width: size, height: size)
 
-    // 1. App Icon Squircle Container (macOS Big Sur style squircle)
-    // Inset container slightly for system shadow / margins (inset by ~80px at 1024x1024)
     let containerInset: CGFloat = size * (80.0 / 1024.0)
     let containerRect = rect.insetBy(dx: containerInset, dy: containerInset)
-    let cornerRadius: CGFloat = containerRect.width * 0.224 // macOS standard squircle curvature
+    let cornerRadius: CGFloat = containerRect.width * 0.224
 
     let squirclePath = CGPath(roundedRect: containerRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 
-    // Shadow
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.02), blur: size * 0.05, color: CGColor(red: 0, green: 0, blue: 0, alpha: isTest ? 0.34 : 0.22))
     ctx.addPath(squirclePath)
@@ -65,12 +58,10 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Clip to container squircle for background gradient
     ctx.saveGState()
     ctx.addPath(squirclePath)
     ctx.clip()
 
-    // Container Background Gradient
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let bgColors: CFArray = isTest
         ? [
@@ -86,7 +77,6 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
         ctx.drawLinearGradient(bgGradient, start: CGPoint(x: containerRect.midX, y: containerRect.maxY), end: CGPoint(x: containerRect.midX, y: containerRect.minY), options: [])
     }
 
-    // Subtle container border
     ctx.addPath(squirclePath)
     ctx.setLineWidth(size * (isTest ? 4.0 : 2.0) / 1024.0)
     ctx.setStrokeColor(isTest
@@ -94,18 +84,15 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
         : CGColor(red: 0.9, green: 0.85, blue: 0.7, alpha: 0.6))
     ctx.strokePath()
 
-    ctx.restoreGState() // unclip container
+    ctx.restoreGState()
 
-    // 2. Draw Citrus Slice & Leaves
     let center = CGPoint(x: containerRect.midX, y: containerRect.midY + (isTest ? size * 0.035 : -size * 0.015))
     let lemonRadius: CGFloat = containerRect.width * (isTest ? 0.34 : 0.36)
 
     ctx.saveGState()
-    // Tilt slightly for dynamic cheerful look (-12 degrees)
     ctx.translateBy(x: center.x, y: center.y)
     ctx.rotate(by: -12.0 * .pi / 180.0)
 
-    // --- Draw Leaf ---
     let leafLength: CGFloat = lemonRadius * 0.72
     let leafWidth: CGFloat = lemonRadius * 0.36
     let leafOrigin = CGPoint(x: lemonRadius * 0.45, y: lemonRadius * 0.65)
@@ -120,7 +107,6 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
     leafPath.addQuadCurve(to: .zero, control: CGPoint(x: leafLength * 0.5, y: -leafWidth * 0.5))
     leafPath.closeSubpath()
 
-    // Leaf shadow
     ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.01), blur: size * 0.02, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.20))
     let leafColors: CFArray = isTest
         ? [
@@ -138,7 +124,6 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
     }
     ctx.restoreGState()
 
-    // --- Outer Peel (Golden Yellow for Production, Vibrant Lime for Test) ---
     ctx.saveGState()
     ctx.setShadow(
         offset: CGSize(width: 0, height: -size * 0.025),
@@ -154,12 +139,12 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
 
     let peelColors: CFArray = isTest
         ? [
-            CGColor(red: 0.62, green: 0.96, blue: 0.22, alpha: 1.0), // bright lime green
-            CGColor(red: 0.24, green: 0.76, blue: 0.16, alpha: 1.0)  // rich lime green
+            CGColor(red: 0.62, green: 0.96, blue: 0.22, alpha: 1.0),
+            CGColor(red: 0.24, green: 0.76, blue: 0.16, alpha: 1.0)
         ] as CFArray
         : [
-            CGColor(red: 1.0, green: 0.88, blue: 0.15, alpha: 1.0), // bright lemon yellow
-            CGColor(red: 0.96, green: 0.74, blue: 0.08, alpha: 1.0)  // warm golden orange-yellow
+            CGColor(red: 1.0, green: 0.88, blue: 0.15, alpha: 1.0),
+            CGColor(red: 0.96, green: 0.74, blue: 0.08, alpha: 1.0)
         ] as CFArray
     if let peelGrad = CGGradient(colorsSpace: colorSpace, colors: peelColors, locations: [0.0, 1.0]) {
         ctx.clip()
@@ -167,7 +152,6 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
     }
     ctx.restoreGState()
 
-    // --- White Inner Pith Ring ---
     let pithRadius: CGFloat = lemonRadius * 0.90
     ctx.saveGState()
     let pithCircle = CGMutablePath()
@@ -179,28 +163,24 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
     ctx.fillPath()
     ctx.restoreGState()
 
-    // --- Citrus Pulp Segments (8 Slices) ---
     let segmentCount = 8
     let segmentOuterRadius: CGFloat = pithRadius * 0.92
     let segmentInnerRadius: CGFloat = lemonRadius * 0.14
     let anglePerSlice = (2.0 * CGFloat.pi) / CGFloat(segmentCount)
-    let sliceGapAngle: CGFloat = 0.07 // gap in radians
+    let sliceGapAngle: CGFloat = 0.07
 
     for i in 0..<segmentCount {
         let startAngle = CGFloat(i) * anglePerSlice + (sliceGapAngle / 2.0)
         let endAngle = CGFloat(i + 1) * anglePerSlice - (sliceGapAngle / 2.0)
 
         let segmentPath = CGMutablePath()
-        // Outer arc
         segmentPath.addArc(center: .zero, radius: segmentOuterRadius, startAngle: startAngle, endAngle: endAngle, clockwise: false)
-        // Inner arc
         segmentPath.addArc(center: .zero, radius: segmentInnerRadius, startAngle: endAngle, endAngle: startAngle, clockwise: true)
         segmentPath.closeSubpath()
 
         ctx.saveGState()
         ctx.addPath(segmentPath)
 
-        // Segment gradient
         let pulpColors: CFArray = isTest
             ? [
                 CGColor(red: 0.56, green: 0.92, blue: 0.24, alpha: 1.0),
@@ -220,7 +200,6 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
         ctx.restoreGState()
     }
 
-    // --- Center Pith Core ---
     ctx.saveGState()
     let corePath = CGMutablePath()
     corePath.addArc(center: .zero, radius: segmentInnerRadius * 0.95, startAngle: 0, endAngle: .pi * 2, clockwise: false)
@@ -231,7 +210,6 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
     ctx.fillPath()
     ctx.restoreGState()
 
-    // --- Subtle Citrus Pip / Center Dot ---
     ctx.saveGState()
     let pipPath = CGMutablePath()
     pipPath.addArc(center: .zero, radius: segmentInnerRadius * 0.28, startAngle: 0, endAngle: .pi * 2, clockwise: false)
@@ -242,7 +220,6 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
     ctx.fillPath()
     ctx.restoreGState()
 
-    // --- Top Highlight Shine across Slice ---
     ctx.saveGState()
     let shinePath = CGMutablePath()
     shinePath.addEllipse(in: CGRect(x: -lemonRadius * 0.7, y: lemonRadius * 0.2, width: lemonRadius * 1.4, height: lemonRadius * 0.5))
@@ -251,9 +228,8 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
     ctx.fillPath()
     ctx.restoreGState()
 
-    ctx.restoreGState() // unrotate citrus
+    ctx.restoreGState()
 
-    // 3. Bold "TEST" Badge Pill for Test Variant
     if isTest {
         let badgeWidth: CGFloat = containerRect.width * 0.56
         let badgeHeight: CGFloat = containerRect.height * 0.20
@@ -301,7 +277,6 @@ func renderMasterIcon(size: CGFloat = 1024, variant: IconVariant = .production) 
         ctx.strokePath()
         ctx.restoreGState()
 
-        // Draw "TEST" text centered in pill
         let font = NSFont.systemFont(ofSize: badgeHeight * 0.64, weight: .heavy)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
@@ -423,7 +398,6 @@ func main() {
             fatalError("iconutil failed with code \(process.terminationStatus)")
         }
 
-        // Clean up temporary iconset
         try FileManager.default.removeItem(at: iconsetDir)
         print("✅ Successfully generated: \(outputICNS.path)")
     } catch {

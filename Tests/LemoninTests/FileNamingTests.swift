@@ -30,7 +30,6 @@ struct FileNamingTests {
             try? FileManager.default.removeItem(at: tempDir)
         }
         
-        // Create an existing file
         let existingPDF = tempDir.appendingPathComponent("document.pdf")
         try "test".write(to: existingPDF, atomically: true, encoding: .utf8)
         

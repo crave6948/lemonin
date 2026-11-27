@@ -2,7 +2,6 @@ import Foundation
 import CoreGraphics
 import CoreText
 
-/// Converts plain text and Markdown files into `.txt`, `.md`, or paginated `.pdf` documents.
 public struct TextConverter: FormatConverter {
     public let fontSize: CGFloat
     public let lineSpacing: CGFloat
@@ -28,11 +27,9 @@ public struct TextConverter: FormatConverter {
         return category == .text && supportedTargets.contains(target)
     }
 
-    /// Decodes strict UTF-8 or BOM-detected UTF-16 text, rejecting 0-byte, binary NUL, or invalid encodings.
     public static func decodeStrictText(from data: Data) -> String? {
         guard !data.isEmpty else { return nil }
 
-        // Check UTF-16 BE BOM (FE FF) or UTF-16 LE BOM (FF FE)
         if data.starts(with: [0xFE, 0xFF]) {
             let payload = Data(data.dropFirst(2))
             guard !payload.isEmpty, payload.count % 2 == 0,
@@ -55,10 +52,8 @@ public struct TextConverter: FormatConverter {
             return decoded
         }
 
-        // Reject binary data containing NUL bytes
         guard !data.contains(0x00) else { return nil }
 
-        // Strip optional UTF-8 BOM (EF BB BF)
         let utf8Data: Data
         if data.starts(with: [0xEF, 0xBB, 0xBF]) {
             utf8Data = Data(data.dropFirst(3))
@@ -132,8 +127,6 @@ public struct TextConverter: FormatConverter {
             throw ConversionError.unsupportedConversion(from: category, to: target)
         }
     }
-
-    // MARK: - CoreText Multi-Page PDF Renderer
 
     private func renderPDF(text: String, to destinationURL: URL) throws {
         let font = CTFontCreateUIFontForLanguage(.system, fontSize, nil)

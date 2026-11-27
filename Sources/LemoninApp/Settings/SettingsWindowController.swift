@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import LemoninCore
 
-/// Controls the lifecycle and presentation of the preferences window.
 @MainActor
 public final class SettingsWindowController: NSObject, NSWindowDelegate {
     public static let shared = SettingsWindowController()
@@ -15,7 +14,6 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    /// Presents and focuses the Preferences window, optionally selecting a specific tab.
     public func showWindow(tab: SettingsTab? = nil) {
         if let tab {
             viewModel.selectedTab = tab
@@ -51,10 +49,8 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        // Ensure any in-progress keybind recording, polling, and UI state are safely terminated when the window closes.
         viewModel.stopPermissionPolling()
         viewModel.cancelKeybindRecording()
-        // Retain controller reference, window is kept for fast re-opening
     }
 
     public func windowDidResignKey(_ notification: Notification) {

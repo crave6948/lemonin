@@ -1,9 +1,6 @@
 import Foundation
 
-/// Bitmask constants matching both `CGEventFlags` and `NSEvent.ModifierFlags` raw values,
-/// including Darwin `IOLLEvent.h` device-dependent left/right modifier bits.
 public enum ModifierFlagsMask {
-    // Device-independent modifier masks
     public static let capsLock: UInt64 = 1 << 16
     public static let shift: UInt64 = 1 << 17
     public static let control: UInt64 = 1 << 18
@@ -11,7 +8,6 @@ public enum ModifierFlagsMask {
     public static let command: UInt64 = 1 << 20
     public static let function: UInt64 = 1 << 23
 
-    // Device-dependent left/right modifier masks (from IOKit/hidsystem/IOLLEvent.h)
     public static let deviceLeftControl: UInt64 = 0x0000_0001
     public static let deviceLeftShift: UInt64 = 0x0000_0002
     public static let deviceRightShift: UInt64 = 0x0000_0004
@@ -22,7 +18,6 @@ public enum ModifierFlagsMask {
     public static let deviceRightControl: UInt64 = 0x0000_2000
 }
 
-/// Identifies a single physical macOS keyboard key by its hardware virtual keycode (`CGKeyCode`).
 public struct TriggerKey: Hashable, Codable, Sendable, Comparable {
     public let keyCode: UInt16
 
@@ -30,25 +25,23 @@ public struct TriggerKey: Hashable, Codable, Sendable, Comparable {
         self.keyCode = keyCode
     }
 
-    // MARK: - Well-Known Hardware Virtual KeyCodes (Carbon HIToolbox Events.h)
+    public static let leftShift = TriggerKey(keyCode: 0x38)
+    public static let rightShift = TriggerKey(keyCode: 0x3C)
+    public static let leftControl = TriggerKey(keyCode: 0x3B)
+    public static let rightControl = TriggerKey(keyCode: 0x3E)
+    public static let leftOption = TriggerKey(keyCode: 0x3A)
+    public static let rightOption = TriggerKey(keyCode: 0x3D)
+    public static let leftCommand = TriggerKey(keyCode: 0x37)
+    public static let rightCommand = TriggerKey(keyCode: 0x36)
+    public static let function = TriggerKey(keyCode: 0x3F)
+    public static let capsLock = TriggerKey(keyCode: 0x39)
 
-    public static let leftShift = TriggerKey(keyCode: 0x38)       // 56
-    public static let rightShift = TriggerKey(keyCode: 0x3C)      // 60
-    public static let leftControl = TriggerKey(keyCode: 0x3B)     // 59
-    public static let rightControl = TriggerKey(keyCode: 0x3E)    // 62
-    public static let leftOption = TriggerKey(keyCode: 0x3A)      // 58
-    public static let rightOption = TriggerKey(keyCode: 0x3D)     // 61
-    public static let leftCommand = TriggerKey(keyCode: 0x37)     // 55
-    public static let rightCommand = TriggerKey(keyCode: 0x36)    // 54
-    public static let function = TriggerKey(keyCode: 0x3F)        // 63
-    public static let capsLock = TriggerKey(keyCode: 0x39)        // 57
-
-    public static let escape = TriggerKey(keyCode: 0x35)          // 53
-    public static let tab = TriggerKey(keyCode: 0x30)             // 48
-    public static let space = TriggerKey(keyCode: 0x31)           // 49
-    public static let returnKey = TriggerKey(keyCode: 0x24)       // 36
-    public static let keyA = TriggerKey(keyCode: 0x00)            // 0
-    public static let keyQ = TriggerKey(keyCode: 0x0C)            // 12
+    public static let escape = TriggerKey(keyCode: 0x35)
+    public static let tab = TriggerKey(keyCode: 0x30)
+    public static let space = TriggerKey(keyCode: 0x31)
+    public static let returnKey = TriggerKey(keyCode: 0x24)
+    public static let keyA = TriggerKey(keyCode: 0x00)
+    public static let keyQ = TriggerKey(keyCode: 0x0C)
 
     public static let holdableModifierKeyCodes: Set<UInt16> = [
         leftShift.keyCode, rightShift.keyCode,
@@ -58,17 +51,14 @@ public struct TriggerKey: Hashable, Codable, Sendable, Comparable {
         function.keyCode
     ]
 
-    /// True for holdable modifier keys (⇧, ⌃, ⌥, ⌘, Fn). False for Caps Lock and regular keys.
     public var isModifier: Bool {
         Self.holdableModifierKeyCodes.contains(keyCode)
     }
 
-    /// True if this keycode is Caps Lock.
     public var isCapsLock: Bool {
         keyCode == Self.capsLock.keyCode
     }
 
-    /// Maps right-side modifier keycodes to their canonical (left-side) keycode for side-agnostic matching.
     public static func canonicalKeyCode(_ keyCode: UInt16) -> UInt16 {
         switch keyCode {
         case rightShift.keyCode: return leftShift.keyCode
@@ -79,17 +69,14 @@ public struct TriggerKey: Hashable, Codable, Sendable, Comparable {
         }
     }
 
-    /// Canonical (side-agnostic) key representation.
     public var canonical: TriggerKey {
         TriggerKey(keyCode: Self.canonicalKeyCode(keyCode))
     }
 
-    /// Normalizes this key according to the left/right modifier preference.
     public func normalized(distinguishLeftRight: Bool) -> TriggerKey {
         distinguishLeftRight ? self : canonical
     }
 
-    /// Deterministic ordering for chip display: Fn, Control, Option, Shift, Command, then regular keys.
     public var sortPriority: Int {
         switch keyCode {
         case Self.function.keyCode: return 0
@@ -117,7 +104,6 @@ public struct TriggerKey: Hashable, Codable, Sendable, Comparable {
         return lhs.keyCode < rhs.keyCode
     }
 
-    /// Human-readable label shown inside keycap chips.
     public func displayName(distinguishLeftRight: Bool) -> String {
         switch keyCode {
         case Self.leftControl.keyCode: return distinguishLeftRight ? "Left ⌃" : "⌃"
@@ -136,7 +122,6 @@ public struct TriggerKey: Hashable, Codable, Sendable, Comparable {
     }
 
     private static let nonModifierKeyLabels: [UInt16: String] = [
-        // Letters (ANSI)
         0x00: "A", 0x01: "S", 0x02: "D", 0x03: "F", 0x04: "H",
         0x05: "G", 0x06: "Z", 0x07: "X", 0x08: "C", 0x09: "V",
         0x0B: "B", 0x0C: "Q", 0x0D: "W", 0x0E: "E", 0x0F: "R",
@@ -144,40 +129,34 @@ public struct TriggerKey: Hashable, Codable, Sendable, Comparable {
         0x23: "P", 0x25: "L", 0x26: "J", 0x28: "K", 0x2D: "N",
         0x2E: "M",
 
-        // Numbers & Symbols (ANSI)
         0x12: "1", 0x13: "2", 0x14: "3", 0x15: "4", 0x17: "5",
         0x16: "6", 0x1A: "7", 0x1C: "8", 0x19: "9", 0x1D: "0",
         0x18: "=", 0x1B: "-", 0x1E: "]", 0x21: "[", 0x27: "'",
         0x29: ";", 0x2A: "\\", 0x2B: ",", 0x2C: "/", 0x2F: ".",
         0x32: "`", 0x0A: "§",
 
-        // Navigation & Editing
         0x24: "Return", 0x30: "Tab", 0x31: "Space", 0x33: "Delete",
         0x35: "Esc", 0x72: "Help", 0x73: "Home", 0x74: "PgUp",
         0x75: "Fwd Del", 0x77: "End", 0x79: "PgDn",
         0x7B: "←", 0x7C: "→", 0x7D: "↓", 0x7E: "↑",
 
-        // Function Keys
         0x7A: "F1", 0x78: "F2", 0x63: "F3", 0x76: "F4",
         0x60: "F5", 0x61: "F6", 0x62: "F7", 0x64: "F8",
         0x65: "F9", 0x6D: "F10", 0x67: "F11", 0x6F: "F12",
         0x69: "F13", 0x6B: "F14", 0x71: "F15", 0x6A: "F16",
         0x40: "F17", 0x4F: "F18", 0x50: "F19", 0x5A: "F20",
 
-        // Keypad
         0x52: "Num 0", 0x53: "Num 1", 0x54: "Num 2", 0x55: "Num 3",
         0x56: "Num 4", 0x57: "Num 5", 0x58: "Num 6", 0x59: "Num 7",
         0x5B: "Num 8", 0x5C: "Num 9", 0x41: "Num .", 0x43: "Num *",
         0x45: "Num +", 0x47: "Num Clear", 0x4B: "Num /",
         0x4C: "Num Enter", 0x4E: "Num -", 0x51: "Num =",
 
-        // JIS / Media / Special
         0x5D: "¥", 0x5E: "_", 0x5F: "Num ,", 0x66: "Eisu", 0x68: "Kana",
         0x6E: "Menu", 0x48: "Vol Up", 0x49: "Vol Down", 0x4A: "Mute"
     ]
 }
 
-/// A validated set of 1–4 keys that must be held simultaneously to trigger the lemon radial overlay.
 public struct TriggerCombo: Codable, Sendable, Equatable {
     public static let minKeyCount = 1
     public static let maxKeyCount = 4
@@ -209,7 +188,6 @@ public struct TriggerCombo: Codable, Sendable, Equatable {
         Set(keys.map(\.keyCode))
     }
 
-    /// Deduplicated, deterministically sorted keys taking the left/right modifier preference into account.
     public func normalizedKeys(distinguishLeftRight: Bool) -> [TriggerKey] {
         var seen: Set<TriggerKey> = []
         var result: [TriggerKey] = []
@@ -222,12 +200,10 @@ public struct TriggerCombo: Codable, Sendable, Equatable {
         return result.sorted()
     }
 
-    /// Keycodes used for exact-set matching under the given left/right modifier preference.
     public func normalizedKeyCodes(distinguishLeftRight: Bool) -> Set<UInt16> {
         Set(normalizedKeys(distinguishLeftRight: distinguishLeftRight).map(\.keyCode))
     }
 
-    /// Non-modifier hardware keycodes included in this combo (these are suppressed during active drags).
     public var nonModifierKeyCodes: Set<UInt16> {
         Set(keys.filter { !$0.isModifier }.map(\.keyCode))
     }
@@ -246,7 +222,6 @@ public struct TriggerCombo: Codable, Sendable, Equatable {
     }
 }
 
-/// Validation errors returned when a candidate trigger keybind is invalid or unsafe.
 public enum TriggerComboValidationError: Error, LocalizedError, Equatable, Sendable {
     case empty
     case tooManyKeys(max: Int)
@@ -267,7 +242,6 @@ public enum TriggerComboValidationError: Error, LocalizedError, Equatable, Senda
     }
 }
 
-/// Validates candidate trigger combos against size limits and blocked system shortcuts.
 public enum TriggerComboValidator {
     public static func validate(
         _ rawKeys: [TriggerKey],
@@ -277,7 +251,6 @@ public enum TriggerComboValidator {
             return .failure(.unsupportedKey("Caps Lock"))
         }
 
-        // Preserve exact physical keycodes while deduplicating under the active mode.
         var seenNormalized: Set<TriggerKey> = []
         var preservedKeys: [TriggerKey] = []
         for key in rawKeys.sorted() {
@@ -295,8 +268,6 @@ public enum TriggerComboValidator {
             return .failure(.tooManyKeys(max: TriggerCombo.maxKeyCount))
         }
 
-        // Block risky system combos regardless of left/right modifier mode.
-        // Note: keyQ (0x0C) corresponds to physical ANSI US-QWERTY Q.
         let canonicalCodes = Set(preservedKeys.map { TriggerKey.canonicalKeyCode($0.keyCode) })
         if canonicalCodes.contains(TriggerKey.escape.keyCode) {
             return .failure(.reservedCombo(reason: "Escape is reserved by macOS to cancel drags and key capture."))
@@ -318,13 +289,11 @@ public enum TriggerComboValidator {
     }
 }
 
-/// Which trigger mechanism is currently active. Only one may be active at a time.
 public enum TriggerMode: String, Codable, Sendable, Equatable, CaseIterable {
     case defaultShift
     case custom
 }
 
-/// Persisted user configuration for the radial overlay trigger keybind.
 public struct TriggerKeybindConfig: Codable, Sendable, Equatable {
     public var mode: TriggerMode
     public var customCombo: TriggerCombo?
@@ -344,9 +313,6 @@ public struct TriggerKeybindConfig: Codable, Sendable, Equatable {
         self.distinguishLeftRightModifiers = distinguishLeftRightModifiers
         if let combo = customCombo,
            case .success(let validatedCombo) = TriggerComboValidator.validate(combo.keys, distinguishLeftRight: distinguishLeftRightModifiers) {
-            // Preserve the recorded physical keys non-destructively (up to maxKeyCount) so toggling
-            // distinguishLeftRightModifiers back and forth never drops dual-side modifiers (e.g. Left ⇧ + Right ⇧),
-            // while never persisting >maxKeyCount raw keys that would break when switching to distinguish mode.
             let rawCombo = TriggerCombo(keys: combo.keys)
             self.customCombo = rawCombo.keys.count <= TriggerCombo.maxKeyCount ? rawCombo : validatedCombo
             self.mode = mode
@@ -356,7 +322,6 @@ public struct TriggerKeybindConfig: Codable, Sendable, Equatable {
         }
     }
 
-    /// True only when custom mode is selected AND a valid custom combo is present.
     public var isCustomActive: Bool {
         mode == .custom && customCombo != nil
     }
@@ -394,8 +359,6 @@ public struct TriggerKeybindConfig: Codable, Sendable, Equatable {
     }
 }
 
-/// Tracks physically held keyboard keys and evaluates exact-set trigger matching
-/// plus drag-scoped non-modifier key suppression with balanced keyUp tracking.
 public struct TriggerKeyMatcher: Sendable {
     public private(set) var pressedKeyCodes: Set<UInt16> = []
 
@@ -405,8 +368,6 @@ public struct TriggerKeyMatcher: Sendable {
         pressedKeyCodes.removeAll()
     }
 
-    /// Reconciles modifier keys against a raw `CGEventFlags`/`NSEvent.ModifierFlags` mask.
-    /// Uses device-dependent left/right masks when present, and self-heals released modifiers.
     public mutating func reconcileModifiers(flagsRawValue: UInt64, changedModifierKeyCode: UInt16? = nil) {
         reconcileModifierPair(
             flagsRawValue: flagsRawValue,
@@ -463,7 +424,6 @@ public struct TriggerKeyMatcher: Sendable {
     }
 
     public mutating func handleFlagsChanged(keyCode: UInt16, flagsRawValue: UInt64) {
-        // Caps Lock is ignored so toggling Caps Lock never breaks exact-set matching.
         if keyCode == TriggerKey.capsLock.keyCode {
             reconcileModifiers(flagsRawValue: flagsRawValue, changedModifierKeyCode: nil)
             return
@@ -485,9 +445,6 @@ public struct TriggerKeyMatcher: Sendable {
         pressedKeyCodes.remove(keyCode)
     }
 
-    /// Removes any tracked non-modifier keys that the OS HID state reports as physically released (prevents stuck keys).
-    /// Modifier keys are intentionally excluded because macOS `CGEventSource.keyState(.hidSystemState, key:)`
-    /// reports `false` for right-side modifiers (60/61/62/54) and Globe/`Fn` (63) even while physically held.
     public mutating func pruneReleasedKeys(isKeyDown: (UInt16) -> Bool) {
         guard !pressedKeyCodes.isEmpty else { return }
         pressedKeyCodes = pressedKeyCodes.filter { keyCode in
@@ -498,9 +455,6 @@ public struct TriggerKeyMatcher: Sendable {
         }
     }
 
-    /// Removes tracked modifier keys whose coarse OS flag bit (`shift`, `control`, `option`, `command`, `function`)
-    /// is currently `0`. Never inserts keys, so held left/right modifiers and active `Fn` remain untouched while
-    /// ghost modifiers stuck after Lock Screen, Secure Input, or sleep/wake self-heal cleanly.
     public mutating func pruneReleasedModifiers(coarseFlagsRawValue: UInt64) {
         if (coarseFlagsRawValue & ModifierFlagsMask.shift) == 0 {
             pressedKeyCodes.remove(TriggerKey.leftShift.keyCode)
@@ -523,9 +477,6 @@ public struct TriggerKeyMatcher: Sendable {
         }
     }
 
-    /// Evaluates whether the current held keys satisfy `config`.
-    /// - Default Shift mode: triggers whenever Left or Right Shift is held.
-    /// - Custom mode: exact-set match — all combo keys held and nothing else, in any press order.
     public func isTriggered(for config: TriggerKeybindConfig) -> Bool {
         guard config.isCustomActive, let combo = config.customCombo else {
             return pressedKeyCodes.contains(TriggerKey.leftShift.keyCode)
@@ -545,12 +496,6 @@ public struct TriggerKeyMatcher: Sendable {
         return actual == expected
     }
 
-    /// Determines whether a non-modifier `keyDown`/`keyUp` event should be suppressed by the `CGEventTap`.
-    /// - Outside a drag: never suppresses fresh `keyDown`, suppresses autorepeat only if the initial `keyDown`
-    ///   was suppressed during the just-ended drag, and suppresses `keyUp` only if its matching `keyDown`
-    ///   was previously suppressed (to keep downstream apps' key state balanced).
-    /// - During a drag: suppresses `keyDown` (including autorepeat) and matching `keyUp` for non-modifier keys
-    ///   belonging to the active custom combo.
     public static func shouldSuppressNonModifierKey(
         keyCode: UInt16,
         isKeyDown: Bool,
@@ -627,7 +572,6 @@ public struct TriggerKeyMatcher: Sendable {
                 pressedKeyCodes.remove(rightKeyCode)
             }
         } else {
-            // Synthetic / virtual events with coarse modifier flags only (no device side bits).
             if changedKeyCode == leftKeyCode {
                 if pressedKeyCodes.contains(leftKeyCode) && pressedKeyCodes.contains(rightKeyCode) {
                     pressedKeyCodes.remove(leftKeyCode)
@@ -647,7 +591,6 @@ public struct TriggerKeyMatcher: Sendable {
     }
 }
 
-/// Outcome produced by `TriggerComboRecorder` as the user presses and releases keys.
 public enum TriggerRecordEvent: Equatable, Sendable {
     case inProgress(liveKeys: [TriggerKey])
     case committed(TriggerCombo)
@@ -656,7 +599,6 @@ public enum TriggerRecordEvent: Equatable, Sendable {
     case ignored
 }
 
-/// Pure state machine for click-Record → hold keys → save-on-release combo recording.
 public struct TriggerComboRecorder: Sendable {
     public private(set) var isRecording: Bool = false
     public private(set) var distinguishLeftRight: Bool = false
@@ -668,7 +610,6 @@ public struct TriggerComboRecorder: Sendable {
 
     public init() {}
 
-    /// Live preview keys for the current chord (shows peak chord steadily while fingers release).
     public var previewKeys: [TriggerKey] {
         var seen: Set<TriggerKey> = []
         var result: [TriggerKey] = []
@@ -716,7 +657,6 @@ public struct TriggerComboRecorder: Sendable {
         }
         matcher.reconcileModifiers(flagsRawValue: flagsRawValue)
 
-        // Pressing Esc with no other keys held cancels recording.
         if keyCode == TriggerKey.escape.keyCode && matcher.pressedKeyCodes.isEmpty {
             cancel()
             return .cancelled
@@ -786,7 +726,6 @@ public struct TriggerComboRecorder: Sendable {
             lastError = nil
             return .committed(combo)
         case .failure(let error):
-            // Keep recording active so the user can immediately press a valid combo or Esc to cancel.
             lastError = error
             return .invalid(error)
         }

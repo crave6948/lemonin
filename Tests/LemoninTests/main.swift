@@ -98,8 +98,6 @@ final class LemoninTestRunner {
             try await AccessibilityPermissionGatingTests.runAll()
         }
 
-        // RealFileSampleTests is temporarily disabled to prevent cluttering samples/output/
-        // To run, pass ENABLE_REAL_SAMPLES=1: ENABLE_REAL_SAMPLES=1 swift run LemoninTestRunner
         if ProcessInfo.processInfo.environment["ENABLE_REAL_SAMPLES"] == "1" {
             await runAsyncSuite("RealFileSampleTests") {
                 try await RealFileSampleTests.runAll()

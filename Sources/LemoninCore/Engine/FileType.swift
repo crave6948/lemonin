@@ -1,7 +1,6 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// Represents supported target formats for conversion.
 public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable {
     case pdf = "pdf"
     case webp = "webp"
@@ -21,7 +20,6 @@ public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable 
         rawValue
     }
     
-    /// Checks whether this target format matches the given file extension, handling common aliases (e.g. jpg/jpeg, tif/tiff, md/markdown).
     public func matches(fileExtension ext: String) -> Bool {
         let lower = ext.lowercased()
         switch self {
@@ -80,7 +78,6 @@ public enum TargetFormat: String, CaseIterable, Identifiable, Sendable, Codable 
     }
 }
 
-/// Categorizes the incoming source file to determine contextual lemon slices.
 public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Sendable, Codable {
     case image = "image"
     case pdf = "pdf"
@@ -100,7 +97,6 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
         }
     }
     
-    /// Detects category from URL extension.
     public static func from(url: URL) -> SourceCategory {
         let ext = url.pathExtension.lowercased()
         switch ext {
@@ -117,7 +113,6 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
         }
     }
     
-    /// Dynamic slices recommended for this file category.
     public var defaultTargetFormats: [TargetFormat] {
         switch self {
         case .image:
@@ -133,7 +128,6 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
         }
     }
 
-    /// All potential target formats applicable to this category.
     public var allPossibleTargetFormats: [TargetFormat] {
         switch self {
         case .image:

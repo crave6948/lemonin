@@ -37,12 +37,10 @@ struct ExpandFormatSupportTests {
         print("  ✔ ExpandFormatSupportTests passed (6/6 test cases).")
     }
     
-    // MARK: - TC1: HEIC to JPEG and PNG
     static func testHEICToJPEGAndPNG(tempDir: URL) async throws {
         let engine = ConversionEngine()
         let imageConverter = ImageConverter()
         
-        // 1. Generate synthetic source PNG and convert to HEIC
         let sourcePNG = tempDir.appendingPathComponent("source_for_heic.png")
         try createSyntheticPNG(at: sourcePNG, width: 80, height: 80)
         
@@ -51,7 +49,6 @@ struct ExpandFormatSupportTests {
         assert(heicURL.pathExtension.lowercased() == "heic", "Expected extension heic")
         assert(SourceCategory.from(url: heicURL) == .image, "HEIC must categorize as image")
         
-        // 2. HEIC -> JPEG
         let jpegOutput = try await engine.convert(from: heicURL, to: .jpeg, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: jpegOutput.path), "JPEG output from HEIC must exist")
         assert(jpegOutput.pathExtension.lowercased() == "jpg", "Expected extension jpg")
@@ -64,7 +61,6 @@ struct ExpandFormatSupportTests {
             fatalError("Failed to decode JPEG generated from HEIC")
         }
         
-        // 3. HEIC -> PNG
         let pngOutput = try await engine.convert(from: heicURL, to: .png, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: pngOutput.path), "PNG output from HEIC must exist")
         assert(pngOutput.pathExtension.lowercased() == "png", "Expected extension png")
@@ -78,7 +74,6 @@ struct ExpandFormatSupportTests {
         }
     }
     
-    // MARK: - TC2: SVG to Raster Formats
     static func testSVGToRasterFormats(tempDir: URL) async throws {
         let engine = ConversionEngine()
         let svgURL = tempDir.appendingPathComponent("sample_vector.svg")
@@ -95,7 +90,6 @@ struct ExpandFormatSupportTests {
         assert(available.contains(.pdf), "Available targets for SVG must contain PDF")
         assert(!available.contains(.mp4), "Static SVG must NOT offer MP4")
         
-        // 1. SVG -> PNG
         let pngOutput = try await engine.convert(from: svgURL, to: .png, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: pngOutput.path))
         assert(pngOutput.pathExtension.lowercased() == "png")
@@ -104,7 +98,6 @@ struct ExpandFormatSupportTests {
             fatalError("Failed to decode PNG generated from SVG")
         }
         
-        // 2. SVG -> JPEG
         let jpegOutput = try await engine.convert(from: svgURL, to: .jpeg, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: jpegOutput.path))
         assert(jpegOutput.pathExtension.lowercased() == "jpg")
@@ -113,7 +106,6 @@ struct ExpandFormatSupportTests {
             fatalError("Failed to decode JPEG generated from SVG")
         }
         
-        // 3. SVG -> WebP
         let webpOutput = try await engine.convert(from: svgURL, to: .webp, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: webpOutput.path))
         assert(webpOutput.pathExtension.lowercased() == "webp")
@@ -122,7 +114,6 @@ struct ExpandFormatSupportTests {
         assert(String(data: webpData[0..<4], encoding: .ascii) == "RIFF")
         assert(String(data: webpData[8..<12], encoding: .ascii) == "WEBP")
         
-        // 4. SVG -> TIFF
         let tiffOutput = try await engine.convert(from: svgURL, to: .tiff, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: tiffOutput.path))
         assert(tiffOutput.pathExtension.lowercased() == "tiff")
@@ -131,7 +122,6 @@ struct ExpandFormatSupportTests {
             fatalError("Failed to decode TIFF generated from SVG")
         }
         
-        // 5. SVG -> HEIC
         let heicOutput = try await engine.convert(from: svgURL, to: .heic, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: heicOutput.path))
         assert(heicOutput.pathExtension.lowercased() == "heic")
@@ -141,13 +131,11 @@ struct ExpandFormatSupportTests {
         }
     }
     
-    // MARK: - TC3: SVG to PDF and Merge
     static func testSVGToPDFAndMerge(tempDir: URL) async throws {
         let engine = ConversionEngine()
         let svgURL = tempDir.appendingPathComponent("single_vector.svg")
         try createSyntheticSVG(at: svgURL, width: 100, height: 100)
         
-        // Single: SVG -> PDF
         let pdfOutput = try await engine.convert(from: svgURL, to: .pdf, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: pdfOutput.path))
         assert(pdfOutput.pathExtension.lowercased() == "pdf")
@@ -156,7 +144,6 @@ struct ExpandFormatSupportTests {
         }
         assert(singleDoc.pageCount == 1, "Expected 1 page in SVG PDF, got \(singleDoc.pageCount)")
         
-        // Multi-file merge: [SVG, PNG] -> combined.pdf
         let companionPNG = tempDir.appendingPathComponent("companion.png")
         try createSyntheticPNG(at: companionPNG, width: 64, height: 64)
         
@@ -169,7 +156,6 @@ struct ExpandFormatSupportTests {
         assert(mergedDoc.pageCount == 2, "Expected 2 pages in merged PDF, got \(mergedDoc.pageCount)")
     }
     
-    // MARK: - TC4: GIF to MP4 Conversion & Routing
     static func testGIFToMP4(tempDir: URL) async throws {
         let engine = ConversionEngine()
         let gifURL = tempDir.appendingPathComponent("animated_sample.gif")
@@ -181,7 +167,6 @@ struct ExpandFormatSupportTests {
         let staticSVG = tempDir.appendingPathComponent("static_check.svg")
         try createSyntheticSVG(at: staticSVG, width: 64, height: 64)
         
-        // Routing checks
         assert(engine.canConvert(from: gifURL, to: .mp4), "GIF must be convertible to MP4")
         assert(!engine.canConvert(from: staticPNG, to: .mp4), "Static PNG must NOT be convertible to MP4")
         assert(!engine.canConvert(from: staticSVG, to: .mp4), "Static SVG must NOT be convertible to MP4")
@@ -192,7 +177,6 @@ struct ExpandFormatSupportTests {
         let pngTargets = engine.availableTargets(for: staticPNG)
         assert(!pngTargets.contains(.mp4), "Available targets for PNG must NOT contain MP4")
         
-        // Execute GIF -> MP4 conversion
         let mp4Output = try await engine.convert(from: gifURL, to: .mp4, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: mp4Output.path), "Output MP4 must exist")
         assert(mp4Output.pathExtension.lowercased() == "mp4")
@@ -200,7 +184,6 @@ struct ExpandFormatSupportTests {
         let mp4Size = (try? FileManager.default.attributesOfItem(atPath: mp4Output.path)[.size] as? Int) ?? 0
         assert(mp4Size > 0, "Output MP4 size must be > 0")
         
-        // Verify video track and duration with AVURLAsset
         let asset = AVURLAsset(url: mp4Output)
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
         assert(videoTracks.count == 1, "MP4 must contain exactly 1 video track")
@@ -210,11 +193,9 @@ struct ExpandFormatSupportTests {
         assert(seconds >= 0.25 && seconds <= 0.35, "Expected ~0.3s duration for 3 frames @ 0.1s delay, got \(seconds)")
     }
     
-    // MARK: - TC5: Odd Dimensions GIF to MP4
     static func testOddDimensionsGIFToMP4(tempDir: URL) async throws {
         let engine = ConversionEngine()
         let oddGIFURL = tempDir.appendingPathComponent("odd_sample.gif")
-        // 101x75 odd dimensions
         try createSyntheticAnimatedGIF(at: oddGIFURL, width: 101, height: 75, frameCount: 3, delay: 0.1)
         
         let mp4Output = try await engine.convert(from: oddGIFURL, to: .mp4, destinationFolder: tempDir)
@@ -236,11 +217,9 @@ struct ExpandFormatSupportTests {
         assert(height == 74, "Expected height 74, got \(height)")
     }
     
-    // MARK: - TC6: Corrupted Inputs Error Handling
     static func testCorruptedInputs(tempDir: URL) async throws {
         let engine = ConversionEngine()
         
-        // 1. Corrupted SVG -> PNG
         let corruptSVG = tempDir.appendingPathComponent("corrupted.svg")
         try "not a valid svg image content".write(to: corruptSVG, atomically: true, encoding: .utf8)
         
@@ -251,7 +230,6 @@ struct ExpandFormatSupportTests {
             assert(error == .corruptedInputFile(corruptSVG), "Expected corruptedInputFile, got \(error)")
         }
         
-        // 2. Corrupted SVG -> PDF
         do {
             _ = try await engine.convert(from: corruptSVG, to: .pdf, destinationFolder: tempDir)
             assertionFailure("Expected error for corrupted SVG to PDF")
@@ -259,7 +237,6 @@ struct ExpandFormatSupportTests {
             assert(error == .corruptedInputFile(corruptSVG), "Expected corruptedInputFile, got \(error)")
         }
         
-        // 3. Corrupted GIF -> MP4
         let corruptGIF = tempDir.appendingPathComponent("corrupted.gif")
         try "not a valid gif file content".write(to: corruptGIF, atomically: true, encoding: .utf8)
         
@@ -270,12 +247,9 @@ struct ExpandFormatSupportTests {
             assert(error == .corruptedInputFile(corruptGIF), "Expected corruptedInputFile, got \(error)")
         }
         
-        // Verify no orphaned partial file
         let expectedPartial = tempDir.appendingPathComponent("corrupted.mp4")
         assert(!FileManager.default.fileExists(atPath: expectedPartial.path), "Partial file must be cleaned up on failure")
     }
-    
-    // MARK: - Synthetic Generators
     
     private static func createSyntheticPNG(at url: URL, width: Int, height: Int) throws {
         let colorSpace = CGColorSpaceCreateDeviceRGB()

@@ -27,8 +27,6 @@ struct TextConversionTests {
         print("  ✔ TextConversionTests passed.")
     }
 
-    // MARK: - 1. FileType & AppPreferences
-
     private static func testFileTypeAndPreferencesTextCategory() {
         assert(SourceCategory.from(url: URL(fileURLWithPath: "/tmp/note.txt")) == .text)
         assert(SourceCategory.from(url: URL(fileURLWithPath: "/tmp/NOTE.TXT")) == .text)
@@ -70,14 +68,11 @@ struct TextConversionTests {
         assert(prefs.enabledSlices(for: .text) == [.pdf, .md])
     }
 
-    // MARK: - 2. Drag Pasteboard Classification, Precedence & State Machine
-
     private static func testDragPasteboardClassificationAndPrecedence(tempDir: URL) {
         let localPNG = tempDir.appendingPathComponent("photo.png")
         let localZIP = tempDir.appendingPathComponent("archive.zip")
         let localFolder = tempDir.appendingPathComponent("folder", isDirectory: true)
 
-        // 1. Convertible file + string -> .files
         assert(
             DragSessionStateMachine.classifyDragPasteboard(
                 localFileURLs: [localPNG],
@@ -87,7 +82,6 @@ struct TextConversionTests {
             "Convertible local file must beat plain string"
         )
 
-        // 2. Unsupported Finder file / folder + string -> nil (NEVER fall through to .text)
         assert(
             DragSessionStateMachine.classifyDragPasteboard(
                 localFileURLs: [localZIP],
@@ -105,7 +99,6 @@ struct TextConversionTests {
             "Local folder must never fall through to .text"
         )
 
-        // 3. Raw image data + alt/URL string -> nil (NEVER misclassify dragged image as text)
         assert(
             DragSessionStateMachine.classifyDragPasteboard(
                 localFileURLs: [],
@@ -115,7 +108,6 @@ struct TextConversionTests {
             "Dragged raw image with string metadata must return nil"
         )
 
-        // 4. Remote web link / highlighted text -> .text preserving original whitespace
         let spacedText = "  Hello Lemonin \n Line 2  "
         assert(
             DragSessionStateMachine.classifyDragPasteboard(
@@ -134,7 +126,6 @@ struct TextConversionTests {
             "Remote link dragged from allowlisted browser must classify as .text"
         )
 
-        // 5. Whitespace-only or nil text -> nil
         assert(
             DragSessionStateMachine.classifyDragPasteboard(
                 localFileURLs: [],
@@ -144,7 +135,6 @@ struct TextConversionTests {
             "Whitespace-only string must return nil"
         )
 
-        // 6. Allowlist & freshness gate for text
         let allowlist: Set<String> = ["com.apple.Notes"]
         assert(
             DragSessionStateMachine.evaluateDragPayloadCandidate(
@@ -182,7 +172,6 @@ struct TextConversionTests {
             "Stale pasteboard changeCount must be rejected"
         )
 
-        // 7. State machine transitions for .text payload
         var sm = DragSessionStateMachine()
         let center = CGPoint(x: 200, y: 200)
         sm.handleDragStarted(payload: .text("Hello world"), isTriggerActive: false, mouseLocation: center)
@@ -210,7 +199,6 @@ struct TextConversionTests {
         sm.finishConverting()
         assert(sm.state == .idle)
 
-        // 8. Center hub preview snippet formatting
         assert(LemonRadialView.previewSnippet(for: "\n\n   Hello   World\tFrom Lemonin   \nSecond line") == "Hello World From L…")
         assert(LemonRadialView.previewSnippet(for: "Short text") == "Short text")
         assert(LemonRadialView.previewSnippet(for: "   \n  ") == "Text")
@@ -222,8 +210,6 @@ struct TextConversionTests {
         assert(emptyWhitespaceRadial.centerHubPreviewText == nil)
     }
 
-    // MARK: - 3. DragTargetView Text Drops, Pasteboard Reading & Operation Mask
-
     private static func testDragTargetViewTextDropsAndOperationMask(tempDir: URL) {
         assert(DragTargetView.preferredDragOperation(for: [.copy, .move]) == .copy)
         assert(DragTargetView.preferredDragOperation(for: [.generic, .move]) == .generic)
@@ -233,7 +219,6 @@ struct TextConversionTests {
         let pboard = NSPasteboard(name: pbName)
         defer { pboard.releaseGlobally() }
 
-        // Test readDragPayload precedence with real NSPasteboard
         let zipURL = tempDir.appendingPathComponent("bundle.zip")
         try? Data("zip".utf8).write(to: zipURL)
         pboard.clearContents()
@@ -259,7 +244,6 @@ struct TextConversionTests {
         let textRead = DragSessionStateMachine.readDragPayload(from: pboard)
         assert(textRead.payload == .text("Selected paragraph") && textRead.hasRejectedContent == false)
 
-        // Test DragTargetView Layer 1 & Layer 2 drops with .text payload
         let view = DragTargetView(frame: NSRect(x: 0, y: 0, width: 380, height: 380))
         let textPipeline = ConversionPipeline(
             id: "polish-text",
@@ -302,7 +286,6 @@ struct TextConversionTests {
         assert(droppedPayloads == [.text("Selected paragraph")])
         assert(droppedItems == [.format(.txt)])
 
-        // Layer 2 Pipelines Hub drop with .text payload
         let hubSubOptions = view.hostView.viewModel.subOptionsProvider.subOptions(
             for: .pipelinesHub(count: 1),
             sourceURLs: []
@@ -331,15 +314,12 @@ struct TextConversionTests {
         assert(droppedPayloads.count == 2 && droppedPayloads[1] == .text("Selected paragraph"))
         assert(droppedSubOptions.first?.action == .customPipeline("polish-text"))
 
-        // Rejected Finder zip on pasteboard must NOT fall back to activePayload
         pboard.clearContents()
         pboard.writeObjects([zipURL as NSURL])
         pboard.setString("bundle.zip", forType: .string)
         let rejectedHover = view.draggingEntered(dragInfo)
         assert(rejectedHover == [], "Unsupported Finder file on pasteboard must suppress active text fallback")
     }
-
-    // MARK: - 4. SubSlice Multi-File Text PDF Guard
 
     private static func testSubSliceMultiFileTextPDFGuard() {
         let provider = DefaultSliceSubOptionsProvider()
@@ -352,8 +332,6 @@ struct TextConversionTests {
         assert(provider.subOptions(for: .format(.pdf), sourceURLs: [png1, txt1]).isEmpty, "Mixed image + text must NOT offer All/pdf merge")
         assert(provider.subOptions(for: .format(.pdf), sourceURLs: [png1, png2]) == [.pdfSingle, .pdfMerge], "Multi-file images must keep 1/pdf and All/pdf")
     }
-
-    // MARK: - 5. TextStaging Permissions & Cleanup
 
     private static func testTextStagingPermissionsAndCleanup() async throws {
         let staged = try TextStaging.stage("Hello POSIX staging!", prefix: "Text")
@@ -376,7 +354,6 @@ struct TextConversionTests {
         staged.cleanup()
         assert(!FileManager.default.fileExists(atPath: staged.directoryURL.path), "cleanup() must remove staging directory")
 
-        // Prefix traversal sanitization
         let traversalStaged = try TextStaging.stage("Safe content", prefix: "../../evil")
         defer { traversalStaged.cleanup() }
         assert(traversalStaged.fileURL.standardizedFileURL.deletingLastPathComponent() == traversalStaged.directoryURL.standardizedFileURL,
@@ -388,7 +365,6 @@ struct TextConversionTests {
         assert(dotOnlyStaged.fileURL.standardizedFileURL.deletingLastPathComponent() == dotOnlyStaged.directoryURL.standardizedFileURL)
         assert(dotOnlyStaged.fileURL.lastPathComponent.hasPrefix("Text_"))
 
-        // Verify withStagedTextFile cleans up even when closure throws
         var capturedDir: URL?
         enum DummyError: Error { case boom }
         do {
@@ -405,8 +381,6 @@ struct TextConversionTests {
         }
     }
 
-    // MARK: - 6. TextConverter Formats, Multi-page PDF, UTF-16 & Error Cases
-
     private static func testTextConverterFormatsAndEdgeCases(tempDir: URL) async throws {
         let engine = ConversionEngine()
         let outDir = tempDir.appendingPathComponent("text_conv_out")
@@ -415,7 +389,6 @@ struct TextConversionTests {
         let sourceTXT = tempDir.appendingPathComponent("sample.txt")
         try "# Heading\n\nBody line 1.\nBody line 2.".write(to: sourceTXT, atomically: true, encoding: .utf8)
 
-        // 1. .txt -> .md and .md -> .txt
         let mdOut = try await engine.convert(from: sourceTXT, to: .md, destinationFolder: outDir)
         assert(mdOut.pathExtension == "md")
         let mdContent = try String(contentsOf: mdOut, encoding: .utf8)
@@ -426,7 +399,6 @@ struct TextConversionTests {
         let txtContent = try String(contentsOf: txtOut, encoding: .utf8)
         assert(txtContent.contains("Body line 2."))
 
-        // 2. Multi-page PDF with Thai, CJK, and emoji surrogate pairs (verifies UTF-16 CFAttributedStringGetLength pagination)
         let longTextURL = tempDir.appendingPathComponent("multipage_unicode.txt")
         let unicodeParagraph = "สวัสดีครับ lemonin 🍋 ทดสอบการแบ่งหน้าภาษาไทย 日本語テスト & surrogate pairs 🚀✨ — "
         let longContent = (1...240).map { "[\($0)] \(unicodeParagraph)" }.joined(separator: "\n")
@@ -440,7 +412,6 @@ struct TextConversionTests {
         }
         assert(pdfDoc.pageCount > 1, "Long Unicode text must paginate across multiple PDF pages, got \(pdfDoc.pageCount)")
 
-        // 3. UTF-16 LE BOM input support & non-zero Data slice decoding
         let utf16URL = tempDir.appendingPathComponent("utf16le.txt")
         var utf16Data = Data([0xFF, 0xFE])
         utf16Data.append("UTF-16 LE Greeting 🍋".data(using: .utf16LittleEndian)!)
@@ -456,7 +427,6 @@ struct TextConversionTests {
         let utf16LeSlice = Data([0x00]) + utf16Data
         assert(TextConverter.decodeStrictText(from: utf16LeSlice.dropFirst(1)) == "UTF-16 LE Greeting 🍋")
 
-        // 3a. Tiny PDF page frame where visibleLength == 0 must throw encodingFailed instead of looping/blank pages
         let tinyOutDir = tempDir.appendingPathComponent("tiny_pdf_out")
         try FileManager.default.createDirectory(at: tinyOutDir, withIntermediateDirectories: true)
         let tinyConverter = TextConverter(
@@ -473,7 +443,6 @@ struct TextConversionTests {
             assert(remaining.isEmpty, "Failed PDF render must clean up output file: \(remaining)")
         }
 
-        // 3b. Task cancellation cleans up partial PDF output
         let cancelOutDir = tempDir.appendingPathComponent("cancel_pdf_out")
         try FileManager.default.createDirectory(at: cancelOutDir, withIntermediateDirectories: true)
         let cancelTask = Task {
@@ -488,7 +457,6 @@ struct TextConversionTests {
             assert(remaining.isEmpty, "Cancelled PDF conversion must not leave partial files: \(remaining)")
         }
 
-        // 4. Error handling: 0-byte, binary NUL, invalid UTF-8, directory, missing file, unwritable destination
         let emptyURL = tempDir.appendingPathComponent("empty.txt")
         try Data().write(to: emptyURL)
         do {
@@ -544,10 +512,7 @@ struct TextConversionTests {
         }
     }
 
-    // MARK: - 7. PipelineEngine Security, Placeholder Substitution & Output Modes
-
     private static func testPipelineEngineTextSecurityAndModes(tempDir: URL) async throws {
-        // 1. Single-pass placeholder substitution (untrusted text containing placeholders & shell metacharacters)
         let sampleInput = tempDir.appendingPathComponent("note_{output}_{dir}.txt")
         let outFile = tempDir.appendingPathComponent("target.txt")
         let maliciousText = "hi {arguments} {input} {output} {dir} $(whoami) `id` 'single' \"double\"\nline2"
@@ -562,7 +527,6 @@ struct TextConversionTests {
         assert(resolvedCmd == "printf '%s' \(shellEscape(maliciousText)) --flag \(shellEscape("note_{output}_{dir}"))",
                "Single-pass placeholder substitution failed: \(resolvedCmd)")
 
-        // 2. Real execution with malicious text via {text} and $LEMONIN_TEXT
         let mockClipboard = MockClipboardManager()
         let engine = PipelineEngine(clipboardManager: mockClipboard)
         let persistentOut = tempDir.appendingPathComponent("persistent_out")
@@ -593,7 +557,6 @@ struct TextConversionTests {
         assert(mockClipboard.copyTextCallCount == 1)
         assert(mockClipboard.copiedTexts.first == maliciousText)
 
-        // 3. LEMONIN_TEXT env var + ephemeral {dir} safety (must resolve to persistentOut, NOT temp staging dir!)
         mockClipboard.reset()
         let envDirPipeline = ConversionPipeline(
             name: "Env And Dir Test",
@@ -620,7 +583,6 @@ struct TextConversionTests {
         assert(URL(fileURLWithPath: components[2]).resolvingSymlinksInPath().path == URL(fileURLWithPath: expectedPersistentPath).resolvingSymlinksInPath().path,
                "Default workingDirectory must be persistentOut when source is ephemeral")
 
-        // 4. NUL byte rejection and 128 KB cap for {text}, while {input} accepts > 128 KB
         let nulFile = tempDir.appendingPathComponent("nul.txt")
         try Data("hello\0world".utf8).write(to: nulFile)
         do {
@@ -648,13 +610,11 @@ struct TextConversionTests {
         let bigInputResult = try await engine.execute(pipeline: bigInputPipeline, sourceURL: bigFile, destinationFolder: persistentOut)
         assert(PipelineEngine.stripSingleTrailingNewline(bigInputResult.producedText ?? "") == "\(PipelineEngine.maxCommandTextBytes + 1024)")
 
-        // 5. Trailing newline normalization (\r\n, \n, \n\n)
         assert(PipelineEngine.stripSingleTrailingNewline("abc\r\n") == "abc")
         assert(PipelineEngine.stripSingleTrailingNewline("abc\n") == "abc")
         assert(PipelineEngine.stripSingleTrailingNewline("abc\n\n") == "abc\n")
         assert(PipelineEngine.stripSingleTrailingNewline("abc\r\n\r\n") == "abc\r\n")
 
-        // 6. Empty stdout rejection
         let emptyStdoutPipeline = ConversionPipeline(
             name: "Empty Stdout",
             steps: [.runCommand(config: CommandStepConfig(command: "true", outputMode: .stdoutText))]
@@ -666,7 +626,6 @@ struct TextConversionTests {
             assert(reason.contains("empty stdout"))
         }
 
-        // 7. Chained .stdoutText -> .convert(to: .md, saveOutput: true) & .stdoutText -> .action(.copyToClipboard)
         mockClipboard.reset()
         let chainSavePipeline = ConversionPipeline(
             name: "Stdout to Markdown File",
@@ -709,7 +668,6 @@ struct TextConversionTests {
         assert(mockClipboard.copyTextCallCount == 1)
         assert(mockClipboard.copiedTexts == ["Polished"])
 
-        // 8. 10 MB stdout cap enforcement
         let hugeStdoutPipeline = ConversionPipeline(
             name: "Huge Stdout",
             steps: [.runCommand(config: CommandStepConfig(command: "dd if=/dev/zero bs=1048576 count=11 2>/dev/null | tr '\\0' 'A'", outputMode: .stdoutText))]
@@ -721,7 +679,6 @@ struct TextConversionTests {
             assert(reason.contains("10 MB"))
         }
 
-        // 9. .none (fire-and-forget) mode + artifact-missing failure on subsequent step
         let sideEffectMarker = tempDir.appendingPathComponent("side_effect_done.txt")
         let nonePipeline = ConversionPipeline(
             name: "Fire and Forget",
@@ -756,7 +713,6 @@ struct TextConversionTests {
             _ = try await engine.execute(pipeline: brokenAfterNone, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
             fatalError("Convert after .none must fail")
         } catch PipelineError.stepFailed {
-            // Expected
         }
 
         let brokenActionAfterNone = ConversionPipeline(
@@ -770,10 +726,8 @@ struct TextConversionTests {
             _ = try await engine.execute(pipeline: brokenActionAfterNone, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
             fatalError("Action after .none must fail")
         } catch PipelineError.actionFailed {
-            // Expected
         }
 
-        // 10. Codable backward compatibility & clean JSON omission of .file
         let legacyRunJSON = """
         {
             "id": "legacy-cmd",
@@ -803,7 +757,6 @@ struct TextConversionTests {
         let stdoutEncoded = String(data: try encoder.encode(injectionPipeline), encoding: .utf8)!
         assert(stdoutEncoded.contains("\"outputMode\" : \"stdout\""), "Encoding .stdoutText must serialize outputMode 'stdout'")
 
-        // 11. Pipe draining > 100 KB in .stdoutText without deadlock
         let largeStdoutPipe = ConversionPipeline(
             name: "Large Stdout Drain",
             steps: [.runCommand(config: CommandStepConfig(command: "for i in $(seq 1 3000); do echo \"line $i\"; done", outputMode: .stdoutText))]
@@ -811,7 +764,6 @@ struct TextConversionTests {
         let largeStdoutRes = try await engine.execute(pipeline: largeStdoutPipe, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
         assert((largeStdoutRes.producedText?.utf8.count ?? 0) > 20_000)
 
-        // 12. process.run() failure with invalid shellInterpreter cleans up DispatchGroup without crashing
         let badShellPipeline = ConversionPipeline(
             name: "Bad Shell",
             steps: [.runCommand(config: CommandStepConfig(command: "echo {text}", outputMode: .stdoutText))],
@@ -821,10 +773,8 @@ struct TextConversionTests {
             _ = try await engine.execute(pipeline: badShellPipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
             fatalError("Invalid shellInterpreter must throw stepFailed")
         } catch PipelineError.stepFailed {
-            // Expected
         }
 
-        // 13. Exit code 15 without cancellation must fail and trigger onErrorCommand
         let exit15Marker = tempDir.appendingPathComponent("exit15_onerror.txt")
         let exit15Pipeline = ConversionPipeline(
             name: "Exit 15 Non-Cancel",
@@ -842,7 +792,6 @@ struct TextConversionTests {
             assert(FileManager.default.fileExists(atPath: exit15Marker.path), "onErrorCommand must trigger on exit 15")
         }
 
-        // 14. Quote-embedded placeholder detection & runtime rejection (Round 2 & Round 3 bypasses + env indirection)
         let execSubstituted = resolveCommandPlaceholdersForExecution(
             in: "cp {input} {output} --name '{filename}' --ext \"{ext}\" --dir {dir} --text \"{text}\" '{text}' {text}",
             arguments: "--flag {input}",
@@ -881,7 +830,6 @@ struct TextConversionTests {
         assert(findQuoteEmbeddedPlaceholder(in: #"printf '%s' "${undef:-"ok"}" {text}"#) == nil)
         assert(findQuoteEmbeddedPlaceholder(in: "printf '%s' \"e\u{0301}\" {text}") == nil)
 
-        // Ensure resolveCommandPlaceholders never strips escaped quotes like \"{text}"
         let safeResolve = resolveCommandPlaceholders(
             in: #"echo a\"{text}""#,
             currentURL: sampleInput,
@@ -929,7 +877,6 @@ struct TextConversionTests {
             }
         }
 
-        // Verify safe templates with comments/nested expansions execute end-to-end with malicious text via env indirection
         let safeComplexPipeline = ConversionPipeline(
             name: "Safe Complex With Comment And Nested Expansion",
             supportedSources: [.text],
@@ -948,7 +895,6 @@ struct TextConversionTests {
         )
         assert(safeComplexRes.producedText == "ok|\(maliciousText)")
 
-        // Verify onErrorCommand uses runtime env indirection safely with malicious text
         let onErrorTextMarker = tempDir.appendingPathComponent("onerror_text_marker.txt")
         let onErrorIndirectionPipeline = ConversionPipeline(
             name: "OnError Env Indirection",
@@ -966,7 +912,6 @@ struct TextConversionTests {
             assert(recorded == maliciousText, "onErrorCommand must preserve untrusted text safely via env indirection")
         }
 
-        // 15. Strict .stdoutText validation (reject invalid UTF-8, NUL bytes, and newline-only stdout)
         for badStdoutCmd in ["printf '\\377\\376'", "printf 'a\\0b'", "printf '\\n'"] {
             let badStdoutPipeline = ConversionPipeline(
                 name: "Bad Stdout",
@@ -976,11 +921,9 @@ struct TextConversionTests {
                 _ = try await engine.execute(pipeline: badStdoutPipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
                 fatalError("Invalid/empty stdout must fail for \(badStdoutCmd)")
             } catch PipelineError.stepFailed {
-                // Expected
             }
         }
 
-        // 16. Direct & indirect .file directory checks
         let existingDirOut = tempDir.appendingPathComponent("dir_output_target", isDirectory: true)
         try FileManager.default.createDirectory(at: existingDirOut, withIntermediateDirectories: true)
         let directDirPipeline = ConversionPipeline(
@@ -1013,7 +956,6 @@ struct TextConversionTests {
                 _ = try await engine.execute(pipeline: invalidIndirectPipeline, sourceURL: stagedShort.fileURL, destinationFolder: persistentOut, isSourcePersistent: false)
                 fatalError("Indirect expectedOutputPath '\(invalidIndirect)' must fail")
             } catch PipelineError.stepFailed {
-                // Expected
             }
         }
 
@@ -1033,7 +975,6 @@ struct TextConversionTests {
             assert(reason.contains("directory"))
         }
 
-        // 17. LEMONIN_* env hygiene, explicit >128 KB rejection, UTF-16 BOM decoding & ephemeral {dir} fallback
         let lemoninEnvKeys = ["LEMONIN_INPUT", "LEMONIN_OUTPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_DIR", "LEMONIN_TEXT"]
         for key in lemoninEnvKeys {
             setenv(key, "stale_parent_secret", 1)
@@ -1075,7 +1016,6 @@ struct TextConversionTests {
         assert(fallbackRes.producedText == AppPreferences.shared.configuredOutputFolderURL.path,
                "Ephemeral source with nil destinationFolder must not fall back to staging directory")
 
-        // 18. Strict Codable decoding rejects invalid outputMode enum values
         let invalidOutputModeJSON = """
         {
             "id": "bad-mode",
@@ -1094,11 +1034,8 @@ struct TextConversionTests {
             _ = try JSONDecoder().decode(ConversionPipeline.self, from: invalidOutputModeJSON)
             fatalError("Invalid CommandOutputMode value must throw DecodingError")
         } catch is DecodingError {
-            // Expected
         }
     }
-
-    // MARK: - 8. ClipboardConverter Text & Pipelines
 
     private static func testClipboardConverterTextAndPipelines(tempDir: URL) async throws {
         let suiteName = "com.arako.lemonin.test.cliptext.\(UUID().uuidString)"
@@ -1112,7 +1049,7 @@ struct TextConversionTests {
         }
 
         let prefs = AppPreferences(defaults: defaults, pipelinesDirectoryURL: pipesDir, backupsDirectoryURL: backupsDir)
-        prefs.saveInSameFolderAsSource = true // Must STILL save raw text into configuredOutputFolderURL!
+        prefs.saveInSameFolderAsSource = true
         prefs.customOutputFolderPath = customOut.path
 
         let textPipeline = ConversionPipeline(
@@ -1138,21 +1075,17 @@ struct TextConversionTests {
         prefs.setEnabledSlices([.txt, .md, .pdf], for: .text)
         assert(converter.availablePipelines().map(\.id) == ["upper-clip"])
 
-        // Convert to .md and verify output folder is customOut (NOT temp staging dir) + temp cleaned up
         let mdResult = try await converter.convert(to: .md)
         assert(mdResult.outputURL.deletingLastPathComponent().standardizedFileURL.path == customOut.standardizedFileURL.path)
         let mdClipContent = try String(contentsOf: mdResult.outputURL, encoding: .utf8)
         assert(mdClipContent == "hello clipboard")
         assert(!FileManager.default.fileExists(atPath: mdResult.sourceURL.deletingLastPathComponent().path), "Staged directory must be cleaned up")
 
-        // Execute pipeline via ClipboardConverter using injected MockClipboardManager
         let pipeResult = try await converter.execute(pipeline: textPipeline)
         assert(pipeResult.producedText == "HELLO CLIPBOARD")
         assert(mockClipboard.copyTextCallCount == 1)
         assert(mockClipboard.copiedTexts == ["HELLO CLIPBOARD"])
     }
-
-    // MARK: - 9. PipelineBuilderHelper Text Support & Modes
 
     private static func testPipelineBuilderHelperTextAndModes() {
         let stdoutStep = PipelineStep.runCommand(config: CommandStepConfig(command: "cat {text}", outputMode: .stdoutText))
@@ -1236,8 +1169,6 @@ struct TextConversionTests {
         assert(simpleCfg.isDirectOutput == false)
     }
 }
-
-// MARK: - Test DraggingInfo Helper
 
 private final class TestDraggingInfo: NSObject, NSDraggingInfo {
     let draggingPasteboard: NSPasteboard

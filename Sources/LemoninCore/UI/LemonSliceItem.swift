@@ -1,6 +1,5 @@
 import Foundation
 
-/// Item representing a radial slice option: either a direct TargetFormat, a custom ConversionPipeline, or a consolidated Pipelines Hub.
 public enum LemonSliceItem: Identifiable, Sendable, Equatable {
     case format(TargetFormat)
     case pipeline(ConversionPipeline)
