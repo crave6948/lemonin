@@ -64,8 +64,8 @@ final class LemoninTestRunner {
             RadialMenuGeometryTests.run()
         }
 
-        runSuite("LemonSliceAnimation") {
-            LemonSliceAnimationTests.runAll()
+        await runAsyncSuite("LemonSliceAnimation") {
+            try await LemonSliceAnimationTests.runAll()
         }
 
         runSuite("DragSessionStateMachine") {

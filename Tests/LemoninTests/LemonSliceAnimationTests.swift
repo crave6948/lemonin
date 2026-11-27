@@ -6,12 +6,18 @@ import LemoninApp
 
 @MainActor
 public enum LemonSliceAnimationTests {
-    public static func runAll() {
+    public static func runAll() async throws {
         print("  Running LemonSliceAnimationTests...")
         testLemonSliceShapeFourValueAnimatableData()
         testLemonSliceShapeDegeneratePathGuards()
         testViewModelEntranceLifecycleAndPreemption()
         testEntranceTimingBounds()
+        testLemonRimArcShapeAnimatableDataAndDegenerateGuards()
+        testActiveDwellStateProgressClamping()
+        try await testActiveDwellMainLayerLifecycle()
+        try await testActiveDwellBackOverlapGuardAndLifecycle()
+        try await testActiveDwellPaginationLifecycleInBothStyles()
+        try await testPaginationOverlapAntiRepeatAndBackGuard()
         print("  ✔ LemonSliceAnimationTests passed.")
     }
 
@@ -134,5 +140,358 @@ public enum LemonSliceAnimationTests {
                 previousDelay = timing.delay
             }
         }
+    }
+
+    private static func testLemonRimArcShapeAnimatableDataAndDegenerateGuards() {
+        var arc = LemonRimArcShape(
+            startAngle: .degrees(-90),
+            endAngle: .degrees(-30),
+            radius: 113
+        )
+
+        let data = arc.animatableData
+        assert(abs(data.first.first - (-90.0)) < 0.001, "startAngle should map to first.first")
+        assert(abs(data.first.second - (-30.0)) < 0.001, "endAngle should map to first.second")
+        assert(abs(data.second - 113.0) < 0.001, "radius should map to second")
+
+        arc.animatableData = AnimatablePair(AnimatablePair(-70.0, -10.0), CGFloat(121.0))
+        assert(abs(arc.startAngle.degrees - (-70.0)) < 0.001, "setter should update startAngle")
+        assert(abs(arc.endAngle.degrees - (-10.0)) < 0.001, "setter should update endAngle")
+        assert(abs(arc.radius - 121.0) < 0.001, "setter should update radius")
+
+        let rect = CGRect(x: 0, y: 0, width: 380, height: 380)
+        let smallRadiusArc = LemonRimArcShape(startAngle: .degrees(-90), endAngle: .degrees(-30), radius: 0.4)
+        assert(smallRadiusArc.path(in: rect).isEmpty, "Degenerate radius arc must return empty Path")
+
+        let collapsedAngleArc = LemonRimArcShape(startAngle: .degrees(-45), endAngle: .degrees(-44.95), radius: 113)
+        assert(collapsedAngleArc.path(in: rect).isEmpty, "Collapsed angular span arc must return empty Path")
+
+        let validArc = LemonRimArcShape(startAngle: .degrees(-90), endAngle: .degrees(-30), radius: 113)
+        assert(!validArc.path(in: rect).isEmpty, "Valid rim arc must produce non-empty Path")
+    }
+
+    private static func testActiveDwellStateProgressClamping() {
+        let state = ActiveDwellState(
+            target: .mainSlice(index: 0),
+            startUptime: 100.0,
+            duration: 1.0
+        )
+        assert(abs(state.progress(at: 99.5) - 0.0) < 1e-9, "Progress before startUptime must clamp to 0.0")
+        assert(abs(state.progress(at: 100.0) - 0.0) < 1e-9, "Progress at startUptime must be 0.0")
+        assert(abs(state.progress(at: 100.5) - 0.5) < 1e-9, "Progress at midpoint must be 0.5")
+        assert(abs(state.progress(at: 101.0) - 1.0) < 1e-9, "Progress at end must be 1.0")
+        assert(abs(state.progress(at: 102.0) - 1.0) < 1e-9, "Progress past end must clamp to 1.0")
+
+        let zeroDuration = ActiveDwellState(
+            target: .drillDownBack(index: 2),
+            startUptime: 100.0,
+            duration: 0.0
+        )
+        assert(abs(zeroDuration.progress(at: 100.0) - 1.0) < 1e-9, "Zero/non-positive duration must return 1.0")
+    }
+
+    private static func testActiveDwellMainLayerLifecycle() async throws {
+        let vm = LemonRadialViewModel(dwellDuration: 0.05)
+        let geometry = RadialMenuGeometry()
+        let items: [LemonSliceItem] = [.format(.pdf), .format(.png), .format(.jpeg)]
+        let center = CGPoint(x: 190, y: 190)
+        let sourceURLs = [URL(fileURLWithPath: "/tmp/a.png"), URL(fileURLWithPath: "/tmp/b.png")]
+
+        let pngPoint = geometry.labelPosition(index: 1, totalCount: items.count, center: center)
+        vm.updateCursor(at: pngPoint, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
+        assert(vm.hoveredIndex == 1, "Hovered index should be 1 (.png)")
+        assert(vm.activeDwell == nil, "Non-sub slice must keep activeDwell nil")
+
+        let pdfPoint = geometry.labelPosition(index: 0, totalCount: items.count, center: center)
+        vm.updateCursor(at: pdfPoint, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
+        assert(vm.activeDwell?.target == .mainSlice(index: 0), "Hovering PDF with 2 files must set mainSlice(0) activeDwell")
+        assert(vm.activeDwell?.duration == 0.05, "activeDwell duration must match dwellDuration")
+
+        vm.updateCursor(at: center, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
+        assert(vm.activeDwell == nil, "Moving to center hub must clear activeDwell")
+
+        vm.updateCursor(at: pdfPoint, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
+        assert(vm.activeDwell?.target == .mainSlice(index: 0), "Re-hovering PDF must start activeDwell again")
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        guard case .subLayer = vm.navigationLevel else {
+            fatalError("Expected .subLayer after main dwell completion")
+        }
+        assert(vm.activeDwell == nil, "Entering subLayer must clear activeDwell")
+
+        let previewController = RadialStylePreviewController(stepDurationNanoseconds: 0)
+        for step in 0..<RadialStylePreviewController.stepCount {
+            previewController.applyStep(step)
+            assert(previewController.concentricViewModel.activeDwell == nil, "Settings preview concentric step \(step) must keep activeDwell nil")
+            assert(previewController.drillDownViewModel.activeDwell == nil, "Settings preview drill-down step \(step) must keep activeDwell nil")
+        }
+    }
+
+    private static func testActiveDwellBackOverlapGuardAndLifecycle() async throws {
+        let vm = LemonRadialViewModel(backDwellDuration: 0.05, radialStyle: .drillDown)
+        let geometry = RadialMenuGeometry()
+        let center = CGPoint(x: 190, y: 190)
+        let subOptions: [SubSliceOption] = [.pdfSingle, .pdfMerge]
+        let items: [LemonSliceItem] = [.format(.pdf)]
+
+        vm.activateSubLayer(parentIndex: 0, parentItem: .format(.pdf), options: subOptions, pageIndex: 0, totalPages: 1)
+        assert(vm.backDwellArmed == false, "backDwellArmed must start false")
+        assert(vm.activeDwell == nil, "activeDwell must start nil in subLayer")
+
+        let backPoint = geometry.labelPosition(index: 2, totalCount: 3, center: center)
+        vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(vm.hoveredSubIndex == 2, "Back slice must be hovered")
+        assert(vm.activeDwell == nil, "Disarmed Back slice must keep activeDwell nil (TC17 overlap guard)")
+
+        let slice0Point = geometry.labelPosition(index: 0, totalCount: 3, center: center)
+        vm.updateCursor(at: slice0Point, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(vm.backDwellArmed == true, "Moving to slice 0 must arm backDwellArmed")
+        assert(vm.activeDwell == nil, "Non-Back slice 0 must keep activeDwell nil")
+
+        vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(vm.activeDwell?.target == .drillDownBack(index: 2), "Armed Back hover must set drillDownBack(2) activeDwell")
+        assert(vm.activeDwell?.duration == 0.05, "Back activeDwell duration must match backDwellDuration")
+
+        vm.updateCursor(at: center, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(vm.activeDwell == nil, "Moving off Back slice before completion must clear activeDwell")
+
+        vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(vm.activeDwell?.target == .drillDownBack(index: 2), "Re-hovering armed Back must start activeDwell")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        assert(vm.navigationLevel == .main, "Back dwell must navigate to .main")
+        assert(vm.activeDwell == nil, "navigateBackToMain must clear activeDwell")
+    }
+
+    private static func testActiveDwellPaginationLifecycleInBothStyles() async throws {
+        let pipelines = (1...6).map { i in
+            ConversionPipeline(
+                id: "pipeline-\(i)",
+                name: "Pipeline \(i)",
+                icon: "gearshape",
+                description: "Test pipeline \(i)",
+                supportedSources: [.image],
+                steps: [],
+                isEnabled: true
+            )
+        }
+        let provider = DefaultSliceSubOptionsProvider(pipelines: pipelines)
+        let hubItem = LemonSliceItem.pipelinesHub(count: pipelines.count)
+        let (page0Options, totalPages) = provider.subOptions(for: hubItem, sourceURLs: [], pageIndex: 0, pageSize: 4)
+        let geometry = RadialMenuGeometry()
+        let center = CGPoint(x: 190, y: 190)
+        let items: [LemonSliceItem] = [hubItem]
+
+        // Drill-down pagination dwell
+        let drillVM = LemonRadialViewModel(
+            paginationDwellDuration: 0.05,
+            radialStyle: .drillDown,
+            subOptionsProvider: provider
+        )
+        drillVM.activateSubLayer(parentIndex: 0, parentItem: hubItem, options: page0Options, pageIndex: 0, totalPages: totalPages)
+
+        let nextDrillPoint = geometry.labelPosition(index: 4, totalCount: 6, center: center)
+        drillVM.updateCursor(at: nextDrillPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(drillVM.activeDwell?.target == .drillDownSubSlice(index: 4, action: .nextPage), "Drill-down Next hover must set drillDownSubSlice activeDwell")
+
+        drillVM.updateCursor(at: center, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(drillVM.activeDwell == nil, "Moving to center hub must clear drill-down pagination activeDwell")
+
+        drillVM.updateCursor(at: nextDrillPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
+        try await Task.sleep(nanoseconds: 70_000_000)
+        guard case .subLayer(_, _, _, let drillPage, _) = drillVM.navigationLevel else {
+            fatalError("Expected drill-down subLayer after pagination dwell")
+        }
+        assert(drillPage == 1, "Drill-down pagination dwell must advance to page 1")
+        assert(drillVM.activeDwell == nil, "Drill-down page change must clear activeDwell")
+        assert(drillVM.paginationDwellArmed == false, "Pagination dwell must disarm after firing")
+
+        // Concentric pagination dwell
+        let concentricVM = LemonRadialViewModel(
+            paginationDwellDuration: 0.05,
+            radialStyle: .concentric,
+            subOptionsProvider: provider
+        )
+        concentricVM.activateSubLayer(parentIndex: 0, parentItem: hubItem, options: page0Options, pageIndex: 0, totalPages: totalPages)
+
+        let nextConcentricPoint = geometry.concentricSubLabelPosition(
+            parentIndex: 0,
+            parentTotalCount: items.count,
+            subIndex: 4,
+            subTotalCount: page0Options.count,
+            center: center
+        )
+        concentricVM.updateCursor(at: nextConcentricPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(concentricVM.activeDwell?.target == .concentricSubSlice(index: 4, action: .nextPage), "Concentric Next hover must set concentricSubSlice activeDwell")
+
+        let innerParentPoint = geometry.labelPosition(index: 0, totalCount: items.count, center: center)
+        concentricVM.updateCursor(at: innerParentPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
+        assert(concentricVM.activeDwell == nil, "Moving back to inner parent slice must clear concentric pagination activeDwell")
+
+        concentricVM.updateCursor(at: nextConcentricPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
+        try await Task.sleep(nanoseconds: 70_000_000)
+        guard case .subLayer(_, _, _, let concentricPage, _) = concentricVM.navigationLevel else {
+            fatalError("Expected concentric subLayer after pagination dwell")
+        }
+        assert(concentricPage == 1, "Concentric pagination dwell must advance to page 1")
+        assert(concentricVM.activeDwell == nil, "Concentric page change must clear activeDwell")
+    }
+
+    private static func testPaginationOverlapAntiRepeatAndBackGuard() async throws {
+        func makePipelines(count: Int) -> [ConversionPipeline] {
+            (1...count).map { i in
+                ConversionPipeline(
+                    id: "pipeline-\(i)",
+                    name: "Pipeline \(i)",
+                    icon: "gearshape",
+                    description: "Test pipeline \(i)",
+                    supportedSources: [.image],
+                    steps: [],
+                    isEnabled: true
+                )
+            }
+        }
+
+        let geometry = RadialMenuGeometry()
+        let center = CGPoint(x: 190, y: 190)
+
+        // 1 & 4: Drill-down Next -> Prev ping-pong guard + clean re-arm
+        let pipelines6 = makePipelines(count: 6)
+        let provider6 = DefaultSliceSubOptionsProvider(pipelines: pipelines6)
+        let hubItem6 = LemonSliceItem.pipelinesHub(count: pipelines6.count)
+        let (page0Opts6, totalPages6) = provider6.subOptions(for: hubItem6, sourceURLs: [], pageIndex: 0, pageSize: 4)
+        let items6: [LemonSliceItem] = [hubItem6]
+
+        let drillVM = LemonRadialViewModel(
+            backDwellDuration: 0.05,
+            paginationDwellDuration: 0.05,
+            radialStyle: .drillDown,
+            subOptionsProvider: provider6
+        )
+        drillVM.activateSubLayer(parentIndex: 0, parentItem: hubItem6, options: page0Opts6, pageIndex: 0, totalPages: totalPages6)
+
+        // Advance from Page 0 to Page 1 via Next (index 4 of 6)
+        let nextPage0Point = geometry.labelPosition(index: 4, totalCount: 6, center: center)
+        drillVM.updateCursor(at: nextPage0Point, center: center, geometry: geometry, items: items6, sourceURLs: [])
+        try await Task.sleep(nanoseconds: 70_000_000)
+
+        guard case .subLayer(_, _, let page1Opts6, let pageAfterNext, _) = drillVM.navigationLevel else {
+            fatalError("Expected drill-down subLayer on page 1")
+        }
+        assert(pageAfterNext == 1, "Should be on page 1")
+        assert(page1Opts6.count == 3, "Page 1 should have Prev + 2 pipelines = 3 options")
+        assert(drillVM.paginationDwellArmed == false, "changePage must disarm paginationDwellArmed")
+        assert(drillVM.backDwellArmed == false, "changePage must disarm backDwellArmed")
+
+        // Immediately hover Prev (index 0 of 4) without leaving pagination slices -> must NOT ping-pong back to Page 0
+        let prevPage1Point = geometry.labelPosition(index: 0, totalCount: 4, center: center)
+        drillVM.updateCursor(at: prevPage1Point, center: center, geometry: geometry, items: items6, sourceURLs: [])
+        assert(drillVM.paginationDwellArmed == false, "Hovering opposite pagination slice immediately after page change must stay disarmed")
+        assert(drillVM.activeDwell == nil, "Disarmed Prev slice must keep activeDwell nil")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        if case .subLayer(_, _, _, let stillPage1, _) = drillVM.navigationLevel {
+            assert(stillPage1 == 1, "Page must stay 1 without ping-ponging back to Page 0")
+        } else {
+            fatalError("Must remain in subLayer")
+        }
+
+        // Move to a normal pipeline slice (Pipeline 5 at index 1 of 4) -> re-arms both paginationDwellArmed & backDwellArmed
+        let pipeline5Point = geometry.labelPosition(index: 1, totalCount: 4, center: center)
+        drillVM.updateCursor(at: pipeline5Point, center: center, geometry: geometry, items: items6, sourceURLs: [])
+        assert(drillVM.paginationDwellArmed == true, "Hovering normal pipeline slice must re-arm paginationDwellArmed")
+        assert(drillVM.backDwellArmed == true, "Hovering normal pipeline slice must re-arm backDwellArmed")
+        assert(drillVM.activeDwell == nil, "Normal pipeline slice must keep activeDwell nil")
+
+        // Now hover Prev -> cleanly dwells back to Page 0
+        drillVM.updateCursor(at: prevPage1Point, center: center, geometry: geometry, items: items6, sourceURLs: [])
+        assert(drillVM.activeDwell?.target == .drillDownSubSlice(index: 0, action: .previousPage), "Re-armed Prev must start activeDwell")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        guard case .subLayer(_, _, _, let backToPage0, _) = drillVM.navigationLevel else {
+            fatalError("Expected subLayer after re-armed Prev dwell")
+        }
+        assert(backToPage0 == 0, "Re-armed Prev dwell must return to Page 0")
+
+        // 2: Pagination -> Back overlap guard (stationary cursor at 185° lands on Next on Page 0 and Back on Page 1)
+        let drillBackVM = LemonRadialViewModel(
+            backDwellDuration: 0.05,
+            paginationDwellDuration: 0.05,
+            radialStyle: .drillDown,
+            subOptionsProvider: provider6
+        )
+        drillBackVM.activateSubLayer(parentIndex: 0, parentItem: hubItem6, options: page0Opts6, pageIndex: 0, totalPages: totalPages6)
+        let overlapRad = 185.0 * .pi / 180.0
+        let overlapPoint = CGPoint(x: center.x + CGFloat(70.0 * cos(overlapRad)), y: center.y + CGFloat(70.0 * sin(overlapRad)))
+        drillBackVM.updateCursor(at: overlapPoint, center: center, geometry: geometry, items: items6, sourceURLs: [])
+        assert(drillBackVM.hoveredSubIndex == 4, "185° must hit Next on Page 0")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        assert(drillBackVM.backDwellArmed == false, "changePage must disarm backDwellArmed")
+
+        drillBackVM.updateCursor(at: overlapPoint, center: center, geometry: geometry, items: items6, sourceURLs: [])
+        assert(drillBackVM.hoveredSubIndex == 3, "185° must land on Back on Page 1")
+        assert(drillBackVM.backDwellArmed == false, "Hovering overlapping Back immediately after changePage must keep backDwellArmed false")
+        assert(drillBackVM.activeDwell == nil, "Disarmed overlapping Back slice after changePage must keep activeDwell nil")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        guard case .subLayer(_, _, _, let stillPage1AfterBackOverlap, _) = drillBackVM.navigationLevel else {
+            fatalError("Must stay in subLayer when cursor overlaps Back right after changePage")
+        }
+        assert(stillPage1AfterBackOverlap == 1, "Must remain on Page 1")
+
+        // 3: Same-direction (Next -> Next) anti-repeat guard across 3 pages (9 pipelines) in both styles
+        let pipelines9 = makePipelines(count: 9)
+        let provider9 = DefaultSliceSubOptionsProvider(pipelines: pipelines9)
+        let hubItem9 = LemonSliceItem.pipelinesHub(count: pipelines9.count)
+        let (page0Opts9, totalPages9) = provider9.subOptions(for: hubItem9, sourceURLs: [], pageIndex: 0, pageSize: 4)
+        let items9: [LemonSliceItem] = [hubItem9]
+
+        let drill9VM = LemonRadialViewModel(
+            backDwellDuration: 0.05,
+            paginationDwellDuration: 0.05,
+            radialStyle: .drillDown,
+            subOptionsProvider: provider9
+        )
+        drill9VM.activateSubLayer(parentIndex: 0, parentItem: hubItem9, options: page0Opts9, pageIndex: 0, totalPages: totalPages9)
+        drill9VM.updateCursor(at: nextPage0Point, center: center, geometry: geometry, items: items9, sourceURLs: [])
+        try await Task.sleep(nanoseconds: 70_000_000)
+
+        let nextPage1DrillPoint = geometry.labelPosition(index: 5, totalCount: 7, center: center)
+        drill9VM.updateCursor(at: nextPage1DrillPoint, center: center, geometry: geometry, items: items9, sourceURLs: [])
+        assert(drill9VM.paginationDwellArmed == false, "Drill-down Next on Page 1 must stay disarmed until cursor leaves pagination")
+        assert(drill9VM.activeDwell == nil, "Drill-down Next on Page 1 must keep activeDwell nil")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        guard case .subLayer(_, _, _, let drill9Page, _) = drill9VM.navigationLevel else {
+            fatalError("Expected drill-down subLayer")
+        }
+        assert(drill9Page == 1, "Drill-down must not immediately chain Page 0 -> Page 1 -> Page 2")
+
+        let concentric9VM = LemonRadialViewModel(
+            paginationDwellDuration: 0.05,
+            radialStyle: .concentric,
+            subOptionsProvider: provider9
+        )
+        concentric9VM.activateSubLayer(parentIndex: 0, parentItem: hubItem9, options: page0Opts9, pageIndex: 0, totalPages: totalPages9)
+        let nextPage0ConcentricPoint = geometry.concentricSubLabelPosition(
+            parentIndex: 0,
+            parentTotalCount: 1,
+            subIndex: 4,
+            subTotalCount: page0Opts9.count,
+            center: center
+        )
+        concentric9VM.updateCursor(at: nextPage0ConcentricPoint, center: center, geometry: geometry, items: items9, sourceURLs: [])
+        try await Task.sleep(nanoseconds: 70_000_000)
+
+        let nextPage1ConcentricPoint = geometry.concentricSubLabelPosition(
+            parentIndex: 0,
+            parentTotalCount: 1,
+            subIndex: 5,
+            subTotalCount: 6,
+            center: center
+        )
+        concentric9VM.updateCursor(at: nextPage1ConcentricPoint, center: center, geometry: geometry, items: items9, sourceURLs: [])
+        assert(concentric9VM.paginationDwellArmed == false, "Concentric Next on Page 1 must stay disarmed until cursor leaves pagination")
+        assert(concentric9VM.activeDwell == nil, "Concentric Next on Page 1 must keep activeDwell nil")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        guard case .subLayer(_, _, _, let concentric9Page, _) = concentric9VM.navigationLevel else {
+            fatalError("Expected concentric subLayer")
+        }
+        assert(concentric9Page == 1, "Concentric must not immediately chain Page 0 -> Page 1 -> Page 2")
     }
 }

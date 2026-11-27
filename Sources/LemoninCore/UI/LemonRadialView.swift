@@ -352,6 +352,17 @@ public struct LemonRadialView: View {
                     )
                 )
 
+                if viewModel.navigationLevel == .main,
+                   let dwell = viewModel.activeDwell,
+                   dwell.target == .mainSlice(index: index) {
+                    DwellRimArcOverlay(
+                        dwell: dwell,
+                        startAngle: .degrees(display.startDegrees),
+                        endAngle: .degrees(display.endDegrees),
+                        radius: targetOuterRadius + 3.0
+                    )
+                }
+
                 // Label text placed at mid-point tracking animated angles and outer radius
                 Text(item.displayName)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
@@ -432,6 +443,16 @@ public struct LemonRadialView: View {
                         style: StrokeStyle(lineWidth: isHovered ? 2.5 : 1.5, lineJoin: .round)
                     )
                 )
+
+                if let dwell = viewModel.activeDwell,
+                   dwell.target == .concentricSubSlice(index: subIndex, action: subOption.action) {
+                    DwellRimArcOverlay(
+                        dwell: dwell,
+                        startAngle: .degrees(display.startDegrees),
+                        endAngle: .degrees(display.endDegrees),
+                        radius: CGFloat(display.outerRadius) + 3.0
+                    )
+                }
 
                 VStack(spacing: 2) {
                     Image(systemName: subOption.systemImageName)
@@ -516,6 +537,18 @@ public struct LemonRadialView: View {
                         style: StrokeStyle(lineWidth: isHovered ? 2.0 : 1.5, lineJoin: .round)
                     )
                 )
+
+                if let dwell = viewModel.activeDwell,
+                   (isBack
+                       ? dwell.target == .drillDownBack(index: index)
+                       : dwell.target == .drillDownSubSlice(index: index, action: option.action)) {
+                    DwellRimArcOverlay(
+                        dwell: dwell,
+                        startAngle: .degrees(display.startDegrees),
+                        endAngle: .degrees(display.endDegrees),
+                        radius: CGFloat(display.outerRadius) + 3.0
+                    )
+                }
 
                 VStack(spacing: 2) {
                     Image(systemName: option.systemImageName)
@@ -748,5 +781,41 @@ private struct AnimatablePolarOffset: ViewModifier, Animatable {
             x: distance * CGFloat(cos(rad)),
             y: distance * CGFloat(sin(rad))
         )
+    }
+}
+
+/// Conditional `D1 · Outer Rim Arc Sweep` overlay mounted only while a slice has an active dwell countdown.
+private struct DwellRimArcOverlay: View {
+    let dwell: ActiveDwellState
+    let startAngle: Angle
+    let endAngle: Angle
+    let radius: CGFloat
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            let _ = context.date
+            let progress = CGFloat(dwell.progress(at: ProcessInfo.processInfo.systemUptime))
+            if progress > 0.005 {
+                LemonRimArcShape(
+                    startAngle: startAngle,
+                    endAngle: endAngle,
+                    radius: radius
+                )
+                .trim(from: 0, to: progress)
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 1.0, green: 0.94, blue: 0.55),
+                            Color.white
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                )
+                .shadow(color: Color(red: 1.0, green: 0.84, blue: 0.0).opacity(0.85), radius: 4, x: 0, y: 0)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

@@ -9,6 +9,36 @@ public enum OverlayVisualPhase: Equatable, Sendable {
     case interactive
 }
 
+/// Identifies the slice currently driving a `D1 · Outer Rim Arc Sweep` dwell countdown.
+public enum ActiveDwellTarget: Equatable, Sendable {
+    case mainSlice(index: Int)
+    case concentricSubSlice(index: Int, action: SubSliceAction)
+    case drillDownSubSlice(index: Int, action: SubSliceAction)
+    case drillDownBack(index: Int)
+}
+
+/// Monotonic-uptime snapshot describing an active dwell countdown without wall-clock jitter.
+public struct ActiveDwellState: Equatable, Sendable {
+    public let target: ActiveDwellTarget
+    public let startUptime: TimeInterval
+    public let duration: TimeInterval
+
+    public init(
+        target: ActiveDwellTarget,
+        startUptime: TimeInterval,
+        duration: TimeInterval
+    ) {
+        self.target = target
+        self.startUptime = startUptime
+        self.duration = duration
+    }
+
+    public func progress(at uptime: TimeInterval) -> Double {
+        guard duration > 0 else { return 1.0 }
+        return min(1.0, max(0.0, (uptime - startUptime) / duration))
+    }
+}
+
 /// Observable view model managing hover, triple dwell timers, pagination, and multi-layer navigation for the lemon radial menu.
 @MainActor
 public final class LemonRadialViewModel: ObservableObject, Sendable {
@@ -18,6 +48,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     @Published public var radialStyle: RadialMenuStyle = .concentric
     @Published public private(set) var visualPhase: OverlayVisualPhase = .interactive
     @Published public private(set) var presentationGeneration: UInt64 = 0
+    @Published public private(set) var activeDwell: ActiveDwellState? = nil
 
     /// Optional override for Reduce Motion (used by deterministic tests). When `nil`, reads macOS Accessibility setting.
     public var reduceMotionOverride: Bool? = nil
@@ -144,6 +175,11 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                 if currentDwellIndex != idx {
                     cancelDwell()
                     currentDwellIndex = idx
+                    activeDwell = ActiveDwellState(
+                        target: .mainSlice(index: idx),
+                        startUptime: ProcessInfo.processInfo.systemUptime,
+                        duration: dwellDuration
+                    )
                     dwellTask = Task { @MainActor [weak self] in
                         guard let self = self else { return }
                         do {
@@ -201,6 +237,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
 
             let action = subOptions[subIdx].action
             handlePaginationDwell(
+                subIndex: subIdx,
                 action: action,
                 parentIndex: parentIndex,
                 parentItem: parentItem,
@@ -256,6 +293,11 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
 
             if backDwellArmed {
                 if backDwellTask == nil {
+                    activeDwell = ActiveDwellState(
+                        target: .drillDownBack(index: backSliceIndex),
+                        startUptime: ProcessInfo.processInfo.systemUptime,
+                        duration: backDwellDuration
+                    )
                     backDwellTask = Task { @MainActor [weak self] in
                         guard let self = self else { return }
                         do {
@@ -278,6 +320,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         if let idx = sliceIdx, idx < subOptions.count {
             let action = subOptions[idx].action
             handlePaginationDwell(
+                subIndex: idx,
                 action: action,
                 parentIndex: parentIndex,
                 parentItem: parentItem,
@@ -290,6 +333,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     private func handlePaginationDwell(
+        subIndex: Int,
         action: SubSliceAction,
         parentIndex: Int,
         parentItem: LemonSliceItem,
@@ -301,16 +345,23 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             return
         }
 
+        guard paginationDwellArmed else { return }
+
         if activePaginationAction != action {
             cancelPaginationDwell()
-            paginationDwellArmed = true
         }
-
-        guard paginationDwellArmed else { return }
 
         if paginationDwellTask == nil {
             activePaginationAction = action
             let delta = (action == .nextPage) ? 1 : -1
+            let target: ActiveDwellTarget = (radialStyle == .concentric)
+                ? .concentricSubSlice(index: subIndex, action: action)
+                : .drillDownSubSlice(index: subIndex, action: action)
+            activeDwell = ActiveDwellState(
+                target: target,
+                startUptime: ProcessInfo.processInfo.systemUptime,
+                duration: paginationDwellDuration
+            )
 
             paginationDwellTask = Task { @MainActor [weak self] in
                 guard let self = self else { return }
@@ -347,8 +398,11 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             totalPages: totalPages
         )
         self.hoveredSubIndex = nil
+        self.backDwellArmed = false
+        self.paginationDwellArmed = false
         cancelBackDwell()
         cancelPaginationDwell()
+        activeDwell = nil
         SoundFeedback.shared.playHoverSound()
     }
 
@@ -359,6 +413,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         pageIndex: Int,
         totalPages: Int
     ) {
+        cancelDwell()
         self.navigationLevel = .subLayer(
             parentIndex: parentIndex,
             parentItem: parentItem,
@@ -371,6 +426,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         self.paginationDwellArmed = true
         cancelBackDwell()
         cancelPaginationDwell()
+        activeDwell = nil
         self.onDwellTriggered?(parentIndex)
     }
 
@@ -392,6 +448,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         cancelBackDwell()
         cancelPaginationDwell()
         cancelDwell()
+        activeDwell = nil
         self.backDwellArmed = false
         self.paginationDwellArmed = true
         self.navigationLevel = .main
@@ -403,17 +460,28 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         paginationDwellTask?.cancel()
         paginationDwellTask = nil
         activePaginationAction = nil
+        if case .concentricSubSlice = activeDwell?.target {
+            activeDwell = nil
+        } else if case .drillDownSubSlice = activeDwell?.target {
+            activeDwell = nil
+        }
     }
 
     public func cancelBackDwell() {
         backDwellTask?.cancel()
         backDwellTask = nil
+        if case .drillDownBack = activeDwell?.target {
+            activeDwell = nil
+        }
     }
 
     public func cancelDwell() {
         dwellTask?.cancel()
         dwellTask = nil
         currentDwellIndex = nil
+        if case .mainSlice = activeDwell?.target {
+            activeDwell = nil
+        }
     }
 
     /// Synchronously prepares the radial menu in its collapsed pre-entrance state without animation.
@@ -452,6 +520,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         cancelPaginationDwell()
         cancelBackDwell()
         cancelDwell()
+        activeDwell = nil
         pendingEntranceGeneration = nil
         backDwellArmed = false
         paginationDwellArmed = true
