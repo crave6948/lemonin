@@ -3,7 +3,6 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Converts image files across various standard image formats using ImageIO and CoreGraphics.
 public struct ImageConverter: FormatConverter {
     public let compressionQuality: Double
     
@@ -21,7 +20,6 @@ public struct ImageConverter: FormatConverter {
     }
     
     public func convert(from sourceURL: URL, to target: TargetFormat, destinationFolder: URL? = nil) async throws -> URL {
-        // 1. Verify existence of source file
         guard FileManager.default.fileExists(atPath: sourceURL.path) else {
             throw ConversionError.sourceFileNotFound(sourceURL)
         }
@@ -48,13 +46,11 @@ public struct ImageConverter: FormatConverter {
                 cgImage = rasterized
             }
         } else {
-            // 2. Load Image Source
             guard let imageSource = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
                   CGImageSourceGetCount(imageSource) > 0 else {
                 throw ConversionError.corruptedInputFile(sourceURL)
             }
             
-            // 3. Extract CGImage and metadata
             if target == .webp {
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -71,7 +67,6 @@ public struct ImageConverter: FormatConverter {
                     throw ConversionError.corruptedInputFile(sourceURL)
                 }
                 
-                // If target is JPEG and source may contain alpha or transparency, flatten over white background
                 if target == .jpeg {
                     if let flattened = flattenOverWhiteBackground(image: extracted) {
                         extracted = flattened
@@ -86,19 +81,16 @@ public struct ImageConverter: FormatConverter {
             }
         }
         
-        // 4. Generate collision-free destination URL
         let destinationURL = FileNaming.makeUniqueDestinationURL(
             from: sourceURL,
             targetExtension: target.fileExtension,
             in: destinationFolder
         )
         
-        // 5. If target is WebP, encode via WebPEncoder subprocess
         if target == .webp {
             return try await WebPEncoder.encode(cgImage: cgImage, to: destinationURL, quality: compressionQuality)
         }
         
-        // 6. Create CGImageDestination
         guard let destination = CGImageDestinationCreateWithURL(
             destinationURL as CFURL,
             target.utType.identifier as CFString,
@@ -108,20 +100,17 @@ public struct ImageConverter: FormatConverter {
             throw ConversionError.encodingFailed(target, reason: "Failed to initialize image destination for \(target.displayName)")
         }
         
-        // 7. Configure image destination properties
         var properties: [CFString: Any] = [:]
         if target == .jpeg || target == .heic {
             properties[kCGImageDestinationLossyCompressionQuality] = compressionQuality
         }
         
-        // Preserve orientation if present in source metadata
         if let orientation = orientation {
             properties[kCGImagePropertyOrientation] = orientation
         }
         
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         
-        // 8. Finalize destination write
         guard CGImageDestinationFinalize(destination) else {
             throw ConversionError.fileWriteFailed(destinationURL, reason: "Image destination finalization failed")
         }
@@ -129,9 +118,6 @@ public struct ImageConverter: FormatConverter {
         return destinationURL
     }
     
-    // MARK: - Helper Methods
-    
-    /// Flattens an image with alpha onto a solid white background (required for JPEG output).
     private func flattenOverWhiteBackground(image: CGImage) -> CGImage? {
         let width = image.width
         let height = image.height

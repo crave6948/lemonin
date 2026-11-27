@@ -3,44 +3,31 @@ import Foundation
 import CoreGraphics
 import UniformTypeIdentifiers
 
-/// Represents a convertible payload carried by a global drag session.
 public enum DragPayload: Sendable, Equatable {
     case files([URL])
     case text(String)
 }
 
-/// Manages the state machine for global drag-and-drop sessions, trigger keybind interception,
-/// and radial menu interaction.
 public struct DragSessionStateMachine: Sendable {
 
-    /// Possible states of a drag session.
     public enum State: Equatable, Sendable {
-        /// No drag session is active.
         case idle
 
-        /// Files are being dragged across macOS, but the trigger keybind is not active.
         case draggingWithoutTrigger(fileURLs: [URL])
 
-        /// Trigger keybind is held while dragging files; the radial overlay is active centered at `centerPoint`.
         case activeOverlay(fileURLs: [URL], centerPoint: CGPoint, hoveredSlice: Int?)
 
-        /// The user released the file drag over a slice; conversion is in progress.
         case converting(fileURLs: [URL], target: TargetFormat)
 
-        /// Highlighted text is being dragged across macOS without the trigger keybind active.
         case draggingTextWithoutTrigger(text: String)
 
-        /// Trigger keybind is held while dragging text; the radial overlay is active centered at `centerPoint`.
         case activeTextOverlay(text: String, centerPoint: CGPoint, hoveredSlice: Int?)
 
-        /// The user released the text drag over a slice; conversion is in progress.
         case convertingText(text: String, target: TargetFormat)
     }
 
     public static let finderBundleIdentifier = "com.apple.finder"
 
-    /// Returns true when `bundleIdentifier` is macOS Finder (including Desktop)
-    /// or matches an entry in `allowedBundleIdentifiers` (trimmed, case-insensitive).
     public static func isAllowedSourceApplication(
         bundleIdentifier: String?,
         allowedBundleIdentifiers: Set<String> = [finderBundleIdentifier]
@@ -59,13 +46,10 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Returns true only when the drag pasteboard has a valid non-negative baseline and has advanced since baseline.
     public static func isFreshDragPasteboard(currentChangeCount: Int, baselineChangeCount: Int) -> Bool {
         currentChangeCount >= 0 && baselineChangeCount >= 0 && currentChangeCount != baselineChangeCount
     }
 
-    /// Returns true when the current drag pasteboard belongs to an already-validated active drag session
-    /// and should be preserved even if `frontmostApplication` transiently changes or becomes `nil` mid-drag.
     public static func shouldReuseValidatedDragSession(
         currentChangeCount: Int,
         baselineChangeCount: Int,
@@ -77,15 +61,10 @@ public struct DragSessionStateMachine: Sendable {
         currentChangeCount == lastValidatedChangeCount
     }
 
-    /// Keeps only local file URLs whose extension maps to a supported SourceCategory.
     public static func filterConvertibleFileURLs(_ urls: [URL]) -> [URL] {
         urls.filter { $0.isFileURL && SourceCategory.from(url: $0) != .unknown }
     }
 
-    /// Pure pasteboard classifier with strict precedence:
-    /// 1. Local file URLs: keep convertible ones or return nil (never fall through to `.string`).
-    /// 2. Raw image data: return nil (never misclassify browser images carrying alt/URL strings as text).
-    /// 3. Plain text: return `.text(rawString)` when non-empty after trimming whitespace/newlines.
     public static func classifyDragPasteboard(
         localFileURLs: [URL],
         hasRawImageData: Bool,
@@ -108,7 +87,6 @@ public struct DragSessionStateMachine: Sendable {
         return nil
     }
 
-    /// Evaluates whether a drag candidate should activate the overlay and returns the classified payload.
     public static func evaluateDragPayloadCandidate(
         localFileURLs: [URL],
         hasRawImageData: Bool,
@@ -132,7 +110,6 @@ public struct DragSessionStateMachine: Sendable {
         )
     }
 
-    /// Returns true if the pasteboard advertises raw image data (PNG, TIFF, or any UTType conforming to `.image`).
     public static func pasteboardContainsRawImage(_ pasteboard: NSPasteboard) -> Bool {
         guard let types = pasteboard.types else { return false }
         return types.contains { type in
@@ -143,9 +120,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Reads and classifies an AppKit drag pasteboard using strict precedence.
-    /// `hasRejectedContent` is `true` when the pasteboard explicitly contains non-convertible local files,
-    /// raw image data, or non-file URLs without convertible text so fallback to cached payloads is suppressed.
     public static func readDragPayload(from pasteboard: NSPasteboard) -> (payload: DragPayload?, hasRejectedContent: Bool) {
         let localFileURLs = (pasteboard.readObjects(
             forClasses: [NSURL.self],
@@ -185,7 +159,6 @@ public struct DragSessionStateMachine: Sendable {
         return (nil, false)
     }
 
-    /// Evaluates whether a drag candidate should activate the overlay and returns valid local file URLs.
     public static func evaluateDragCandidate(
         urls: [URL],
         frontmostBundleIdentifier: String?,
@@ -209,7 +182,6 @@ public struct DragSessionStateMachine: Sendable {
         self.state = initialState
     }
 
-    /// Handles detection of a file drag operation.
     public mutating func handleDragStarted(fileURLs: [URL], isTriggerActive: Bool, mouseLocation: CGPoint) {
         let validURLs = Self.filterConvertibleFileURLs(fileURLs)
         guard !validURLs.isEmpty else {
@@ -224,7 +196,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles detection of either a file or highlighted-text drag operation.
     public mutating func handleDragStarted(payload: DragPayload, isTriggerActive: Bool, mouseLocation: CGPoint) {
         switch payload {
         case .files(let urls):
@@ -242,7 +213,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles trigger activation event, optionally providing file URLs if transitioning from idle.
     public mutating func handleTriggerActivated(mouseLocation: CGPoint, fileURLs: [URL]? = nil) {
         switch state {
         case .draggingWithoutTrigger(let currentURLs):
@@ -275,7 +245,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles trigger activation event with an explicit drag payload.
     public mutating func handleTriggerActivated(mouseLocation: CGPoint, payload: DragPayload?) {
         guard let payload else {
             handleTriggerActivated(mouseLocation: mouseLocation, fileURLs: nil)
@@ -298,7 +267,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles a direct drop onto a selected target format.
     public mutating func handleDrop(target: TargetFormat) {
         switch state {
         case .activeOverlay(let fileURLs, _, _):
@@ -310,7 +278,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles trigger deactivation event (releasing any key in the trigger combo or pressing an extra key).
     public mutating func handleTriggerDeactivated() {
         switch state {
         case .activeOverlay(let fileURLs, _, _):
@@ -322,7 +289,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles cursor movement during an active overlay session.
     public mutating func handleMouseMoved(to location: CGPoint, geometry: RadialMenuGeometry = RadialMenuGeometry(), sliceCount: Int) {
         switch state {
         case .activeOverlay(let fileURLs, let centerPoint, _):
@@ -336,7 +302,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Handles mouse release (drop or cancel).
     public mutating func handleMouseUp(
         at location: CGPoint? = nil,
         availableSlices: [TargetFormat] = [],
@@ -370,19 +335,14 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Explicitly cancels the session and resets to idle.
     public mutating func cancel() {
         state = .idle
     }
 
-    /// Marks conversion as completed and returns to idle.
     public mutating func finishConverting() {
         state = .idle
     }
 
-    // MARK: - Convenient Accessors
-
-    /// Whether the radial overlay should currently be visible.
     public var isOverlayActive: Bool {
         switch state {
         case .activeOverlay, .activeTextOverlay:
@@ -392,7 +352,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// Whether a live drag session is currently in progress (excludes `.idle` and post-drop `.converting` states).
     public var isDragging: Bool {
         switch state {
         case .draggingWithoutTrigger, .activeOverlay, .draggingTextWithoutTrigger, .activeTextOverlay:
@@ -402,7 +361,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// The list of URLs currently associated with the drag session.
     public var currentFileURLs: [URL] {
         switch state {
         case .draggingWithoutTrigger(let urls), .activeOverlay(let urls, _, _), .converting(let urls, _):
@@ -412,7 +370,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// The active payload (files or text) associated with the drag session, if any.
     public var currentPayload: DragPayload? {
         switch state {
         case .idle:
@@ -424,7 +381,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// The currently hovered slice index, if overlay is active.
     public var hoveredSliceIndex: Int? {
         switch state {
         case .activeOverlay(_, _, let slice), .activeTextOverlay(_, _, let slice):
@@ -434,7 +390,6 @@ public struct DragSessionStateMachine: Sendable {
         }
     }
 
-    /// The center point of the overlay, if active.
     public var centerPoint: CGPoint? {
         switch state {
         case .activeOverlay(_, let center, _), .activeTextOverlay(_, let center, _):

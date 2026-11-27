@@ -5,7 +5,6 @@ import CoreVideo
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Converts video media into audio (M4A), MP4, or animated GIF using AVFoundation and ImageIO.
 public struct MediaConverter: FormatConverter {
     public let maxGIFFrames: Int
     public let targetGIFWidth: CGFloat
@@ -53,8 +52,6 @@ public struct MediaConverter: FormatConverter {
         }
     }
     
-    // MARK: - Video to Audio (M4A)
-    
     private func convertVideoToM4A(sourceURL: URL, destinationFolder: URL?) async throws -> URL {
         let asset = AVURLAsset(url: sourceURL)
         
@@ -92,8 +89,6 @@ public struct MediaConverter: FormatConverter {
         }
     }
     
-    // MARK: - Video to MP4
-    
     private func convertVideoToMP4(sourceURL: URL, destinationFolder: URL?) async throws -> URL {
         let asset = AVURLAsset(url: sourceURL)
         
@@ -125,8 +120,6 @@ public struct MediaConverter: FormatConverter {
             throw ConversionError.encodingFailed(.mp4, reason: "Export concluded with status: \(exportSession.status.rawValue)")
         }
     }
-    
-    // MARK: - Video to Animated GIF
     
     private func convertVideoToGIF(sourceURL: URL, destinationFolder: URL?) async throws -> URL {
         let asset = AVURLAsset(url: sourceURL)
@@ -168,7 +161,7 @@ public struct MediaConverter: FormatConverter {
         
         let fileProperties: [CFString: Any] = [
             kCGImagePropertyGIFDictionary: [
-                kCGImagePropertyGIFLoopCount: 0 // Infinite loop
+                kCGImagePropertyGIFLoopCount: 0
             ]
         ]
         CGImageDestinationSetProperties(destination, fileProperties as CFDictionary)
@@ -199,10 +192,7 @@ public struct MediaConverter: FormatConverter {
         return destinationURL
     }
     
-    // MARK: - Animated GIF to MP4
-    
     private func convertGIFToMP4(sourceURL: URL, destinationFolder: URL?) async throws -> URL {
-        // 1. Load Image Source
         guard let imageSource = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
             throw ConversionError.corruptedInputFile(sourceURL)
         }
@@ -211,7 +201,6 @@ public struct MediaConverter: FormatConverter {
             throw ConversionError.corruptedInputFile(sourceURL)
         }
         
-        // 2. Extract frames, delays, and dimensions
         var frames: [(image: CGImage, delay: Double)] = []
         frames.reserveCapacity(frameCount)
         
@@ -228,7 +217,6 @@ public struct MediaConverter: FormatConverter {
                     frameDelay = clamped
                 }
             }
-            // Clamping < 0.02s to 0.1s
             if frameDelay < 0.02 {
                 frameDelay = 0.1
             }
@@ -239,20 +227,17 @@ public struct MediaConverter: FormatConverter {
             throw ConversionError.corruptedInputFile(sourceURL)
         }
         
-        // 3. Enforce even dimensions for H.264
         let rawWidth = firstFrame.image.width
         let rawHeight = firstFrame.image.height
         let videoWidth = max(2, (rawWidth / 2) * 2)
         let videoHeight = max(2, (rawHeight / 2) * 2)
         
-        // 4. Collision-free destination URL
         let destinationURL = FileNaming.makeUniqueDestinationURL(
             from: sourceURL,
             targetExtension: TargetFormat.mp4.fileExtension,
             in: destinationFolder
         )
         
-        // If file exists at destinationURL, remove it
         if FileManager.default.fileExists(atPath: destinationURL.path) {
             try? FileManager.default.removeItem(at: destinationURL)
         }
@@ -330,7 +315,6 @@ public struct MediaConverter: FormatConverter {
             
             return destinationURL
         } catch {
-            // Clean up partial file on failure
             try? FileManager.default.removeItem(at: destinationURL)
             throw error
         }
@@ -347,7 +331,6 @@ public struct MediaConverter: FormatConverter {
         if let pool = pool {
             let poolStatus = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
             if poolStatus == kCVReturnSuccess && pixelBuffer != nil {
-                // Succeeded from pool
             } else {
                 pixelBuffer = nil
             }
@@ -393,7 +376,6 @@ public struct MediaConverter: FormatConverter {
             return nil
         }
         
-        // Fill white background for transparent frames, then draw scaled image
         context.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))

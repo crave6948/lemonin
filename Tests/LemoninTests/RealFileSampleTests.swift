@@ -25,7 +25,6 @@ public struct RealFileSampleTests {
         var testCount = 0
         var successCount = 0
         
-        // Find all sample input files, ignoring hidden files
         let contents = try fileManager.contentsOfDirectory(at: samplesInputDir, includingPropertiesForKeys: nil)
             .filter { !$0.lastPathComponent.hasPrefix(".") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -59,7 +58,6 @@ public struct RealFileSampleTests {
                     
                     let duration = Date().timeIntervalSince(startTime)
                     
-                    // Verify output file existence and non-zero size
                     guard fileManager.fileExists(atPath: outputURL.path) else {
                         print("      ❌ [\(target.displayName)] Conversion reported success but output file missing: \(outputURL.path)")
                         continue
@@ -76,7 +74,6 @@ public struct RealFileSampleTests {
                     print("      ✔ [\(target.displayName)] -> \(outputURL.lastPathComponent) (\(sizeStr), \(durationStr))")
                     successCount += 1
                 } catch let error as ConversionError {
-                    // Silent videos naturally do not have an audio track for M4A extraction
                     if target == .m4a, case .encodingFailed(_, let reason) = error, reason.contains("No audio track") {
                         print("      ✔ [\(target.displayName)] Expected error handled: \(reason)")
                         successCount += 1

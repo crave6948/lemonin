@@ -2,7 +2,6 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-/// Abstract interface for macOS Accessibility and Input Monitoring permission checks, isolated to MainActor.
 @MainActor
 public protocol PermissionProviding: Sendable {
     var isAccessibilityTrusted: Bool { get }
@@ -12,7 +11,6 @@ public protocol PermissionProviding: Sendable {
     func probeKeyboardEventTapAvailability() -> Bool
 }
 
-/// Production permission provider backed by macOS ApplicationServices and CoreGraphics TCC APIs.
 @MainActor
 public final class SystemPermissionProvider: PermissionProviding {
     public static let shared = SystemPermissionProvider()

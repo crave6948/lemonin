@@ -1,15 +1,11 @@
 import Foundation
 
-/// Protocol defining a converter capable of transforming files between formats.
 public protocol FormatConverter: Sendable {
-    /// Determines whether this converter can handle conversion from the given source file to the target format.
     func canConvert(from sourceURL: URL, to target: TargetFormat) -> Bool
     
-    /// Converts the source file to the target format, saving it in the specified destination folder or alongside the original.
     func convert(from sourceURL: URL, to target: TargetFormat, destinationFolder: URL?) async throws -> URL
 }
 
-/// Errors that can occur during format conversion operations.
 public enum ConversionError: Error, LocalizedError, Sendable, Equatable {
     case sourceFileNotFound(URL)
     case unsupportedSourceFormat(URL)

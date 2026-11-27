@@ -1,6 +1,5 @@
 import Foundation
 
-/// Actions that can be performed on the current file in the pipeline.
 public enum PipelineAction: String, Codable, Sendable, CaseIterable, Identifiable {
     case copyToClipboard = "copyToClipboard"
     case revealInFinder = "revealInFinder"
@@ -25,7 +24,6 @@ public enum PipelineAction: String, Codable, Sendable, CaseIterable, Identifiabl
     }
 }
 
-/// Controls what output a custom shell command step produces.
 public enum CommandOutputMode: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
     case file = "file"
     case stdoutText = "stdout"
@@ -42,32 +40,20 @@ public enum CommandOutputMode: String, Codable, Sendable, Equatable, CaseIterabl
     }
 }
 
-/// Configuration for a custom terminal/shell command step.
 public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
-    /// The shell command template containing dynamic placeholders (e.g. "ffmpeg -i {input} -c copy {filename}_fixed.mp4").
     public var command: String
 
-    /// Optional additional flags or arguments.
     public var customArguments: String
 
-    /// Indicates whether the command produces the final file directly on disk (true)
-    /// or produces a temp file that Lemonin should manage and persist (false).
-    /// Always forced to false when `outputMode != .file`.
     public var isDirectOutput: Bool
 
-    /// Path or pattern where the output file is created (e.g. "{dir}/{filename}_fixed.mp4" or "{filename}_optimized.webp").
-    /// Required when `outputMode == .file && isDirectOutput`.
     public var expectedOutputPath: String?
 
-    /// Working directory for command execution. If nil or empty, defaults to current persistent directory ({dir}).
     public var workingDirectory: String?
 
-    /// Optional shell command to run if the main command fails (exitCode != 0).
-    /// Note: Will NOT be triggered if execution was cancelled.
     public var onErrorCommand: String?
 
-    /// Output handling mode for this command step.
     public var outputMode: CommandOutputMode
 
     private enum CodingKeys: String, CodingKey {
@@ -110,7 +96,6 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        // Zero UUIDs in JSON: omit id
         try container.encode(command, forKey: .command)
         if !customArguments.isEmpty {
             try container.encode(customArguments, forKey: .customArguments)
@@ -131,7 +116,6 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// An individual step in a conversion pipeline.
 public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public var kind: StepKind
@@ -189,12 +173,9 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
     private enum FlatCodingKeys: String, CodingKey {
         case id
         case type
-        // For convert
         case target
         case saveOutput
-        // For action
         case action
-        // For runCommand
         case command
         case customArguments
         case isDirectOutput
@@ -202,7 +183,6 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
         case workingDirectory
         case onErrorCommand
         case outputMode
-        // For legacy nested
         case kind
     }
 
@@ -269,7 +249,6 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: FlatCodingKeys.self)
-        // Zero UUIDs in JSON: omit id
         switch kind {
         case .convert(let target, let saveOutput):
             try container.encode("convert", forKey: .type)
@@ -302,7 +281,6 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
-    // Convenience Initializers
     public static func convert(target: TargetFormat, saveOutput: Bool, id: UUID = UUID()) -> PipelineStep {
         PipelineStep(id: id, kind: .convert(target: target, saveOutput: saveOutput))
     }
@@ -340,7 +318,6 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Represents a multi-step conversion and action sequence.
 public struct ConversionPipeline: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     public var name: String
@@ -375,7 +352,6 @@ public struct ConversionPipeline: Codable, Sendable, Identifiable, Equatable {
         self.shellInterpreter = shellInterpreter.isEmpty ? "/bin/zsh" : shellInterpreter
     }
 
-    // Custom Decodable guaranteeing backward compatibility with Stage 8/9/10 data in UserDefaults
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         name = try container.decode(String.self, forKey: .name)
@@ -408,8 +384,6 @@ public struct ConversionPipeline: Codable, Sendable, Identifiable, Equatable {
 }
 
 extension ConversionPipeline {
-    /// Generates a clean lowercase alphanumeric hyphenated slug from a human name.
-    /// Handles collision by appending -2, -3, etc. if existingIDs contains the candidate.
     public static func makeSlug(from name: String, existingIDs: Set<String> = []) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
@@ -446,9 +420,7 @@ extension ConversionPipeline {
     }
 }
 
-/// Built-in Presets for ConversionPipeline
 extension ConversionPipeline {
-    /// Preset 1: WebP/Image to Clipboard without keeping disk file
     public static let webpToClipboard = ConversionPipeline(
         id: "webp-to-clipboard",
         name: "WebP to Clipboard",
@@ -461,7 +433,6 @@ extension ConversionPipeline {
         ]
     )
 
-    /// Preset 2: Convert to PDF and immediately reveal in Finder
     public static let imageToPdfAndReveal = ConversionPipeline(
         id: "image-to-pdf-and-reveal",
         name: "Image to PDF & Reveal",
@@ -474,7 +445,6 @@ extension ConversionPipeline {
         ]
     )
 
-    /// Preset 3: Dual conversion chaining (creates both PNG and PDF)
     public static let dualPngAndPdf = ConversionPipeline(
         id: "dual-png-and-pdf",
         name: "Dual PNG & PDF",
@@ -487,7 +457,6 @@ extension ConversionPipeline {
         ]
     )
 
-    /// Preset 4: Multiple Sequential Conversions Chaining (WebP -> PNG -> JPEG -> Clipboard)
     public static let webpToPngToJpegToClipboard = ConversionPipeline(
         id: "webp-to-png-to-jpeg-to-clipboard",
         name: "WebP -> PNG -> JPEG -> Clipboard",
@@ -501,7 +470,6 @@ extension ConversionPipeline {
         ]
     )
 
-    /// Preset 5: Rebuild Video Container using ffmpeg stream copy (Safe Escaping Compliant)
     public static let videoRebuild = ConversionPipeline(
         id: "video-rebuild",
         name: "video-rebuild",
@@ -529,7 +497,6 @@ extension ConversionPipeline {
     ]
 }
 
-/// Execution Result model
 public struct PipelineExecutionResult: Sendable, Equatable {
     public let pipelineID: String
     public let sourceURL: URL
@@ -558,7 +525,6 @@ public struct PipelineExecutionResult: Sendable, Equatable {
     }
 }
 
-/// Errors occurring during pipeline execution
 public enum PipelineError: Error, LocalizedError, Sendable, Equatable {
     case emptyPipeline
     case sourceFileNotFound(URL)

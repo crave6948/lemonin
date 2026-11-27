@@ -1,8 +1,6 @@
 import AppKit
 import Foundation
 
-/// An NSView conforming to `NSDraggingDestination` that embeds `LemonRadialHostView`
-/// and receives dropped files or text over the selected lemon slice (supporting fast drops and sub-options).
 @MainActor
 public final class DragTargetView: NSView {
     public let hostView: LemonRadialHostView
@@ -11,25 +9,18 @@ public final class DragTargetView: NSView {
     private var activeSourceURLs: [URL] = []
     private var activePayload: DragPayload? = nil
 
-    /// Flips coordinate system so (0,0) is top-left, matching SwiftUI and RadialMenuGeometry.
     public override var isFlipped: Bool { true }
 
-    /// Callback executed when valid files or text are dropped onto a slice item (format or pipeline).
     public var onDropPayloadItem: ((DragPayload, LemonSliceItem) -> Void)?
 
-    /// Callback executed when valid files or text are dropped onto a Layer 2 sub-option (e.g. Pipelines Hub).
     public var onDropPayloadSubOption: ((DragPayload, SubSliceOption) -> Void)?
 
-    /// Callback executed when valid files are dropped onto a slice item (format or pipeline).
     public var onDropItem: (([URL], LemonSliceItem) -> Void)?
 
-    /// Callback executed when valid files are dropped onto a Layer 2 sub-option (e.g. 1/pdf, All/pdf).
     public var onDropSubOption: (([URL], SubSliceOption) -> Void)?
 
-    /// Legacy callback executed when valid files are dropped onto a format slice.
     public var onDrop: (([URL], TargetFormat) -> Void)?
 
-    /// Legacy accessor for format slices for backward compatibility.
     public var slices: [TargetFormat] {
         items.compactMap {
             if case .format(let fmt) = $0 { return fmt }
@@ -37,10 +28,8 @@ public final class DragTargetView: NSView {
         }
     }
 
-    /// Callback executed when the drag is cancelled (dropped in center hub or outside).
     public var onCancel: (() -> Void)?
 
-    /// Selects a non-destructive drag operation mask (never `.move`, so editors do not delete highlighted text).
     public static func preferredDragOperation(for sourceMask: NSDragOperation) -> NSDragOperation {
         if sourceMask.contains(.copy) {
             return .copy
@@ -50,8 +39,6 @@ public final class DragTargetView: NSView {
         }
         return []
     }
-
-    // MARK: - Initializers
 
     public override init(frame frameRect: NSRect) {
         self.items = []
@@ -115,9 +102,6 @@ public final class DragTargetView: NSView {
         registerForDraggedTypes([.fileURL, .string])
     }
 
-    // MARK: - Configuration
-
-    /// Re-configures the active items, unified drag payload (files or text), and action callbacks.
     public func configure(
         items: [LemonSliceItem],
         payload: DragPayload,
@@ -179,7 +163,6 @@ public final class DragTargetView: NSView {
         )
     }
 
-    /// Re-configures the active items, source URLs and action callbacks.
     public func configure(
         items: [LemonSliceItem],
         sourceURL: URL? = nil,
@@ -225,7 +208,6 @@ public final class DragTargetView: NSView {
         )
     }
 
-    /// Legacy configure method using TargetFormat slices for backward compatibility.
     public func configure(
         slices: [TargetFormat],
         sourceURL: URL? = nil,
@@ -249,8 +231,6 @@ public final class DragTargetView: NSView {
             onCancel: onCancel
         )
     }
-
-    // MARK: - NSDraggingDestination
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         return updateHoverState(for: sender)
@@ -326,7 +306,6 @@ public final class DragTargetView: NSView {
                     return false
                 }
             } else {
-                // Drill-down
                 if let subIdx = hostView.viewModel.hoveredSubIndex {
                     if subIdx == subOptions.count {
                         hostView.viewModel.navigateBackToMain()
@@ -356,8 +335,6 @@ public final class DragTargetView: NSView {
         hostView.viewModel.clearHover()
     }
 
-    // MARK: - Private Helpers
-
     private func dispatchDropItem(_ item: LemonSliceItem, payload: DragPayload) {
         onDropPayloadItem?(payload, item)
         if case .files(let urls) = payload {
@@ -381,7 +358,6 @@ public final class DragTargetView: NSView {
             return pasteboardPayload
         }
 
-        // Suppress activePayload fallback when the pasteboard explicitly carries rejected content
         if hasRejectedContent {
             return nil
         }

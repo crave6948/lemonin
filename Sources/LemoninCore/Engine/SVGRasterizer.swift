@@ -2,10 +2,7 @@ import Foundation
 import AppKit
 import CoreGraphics
 
-/// Rasterizes scalable vector graphics (SVG) into CoreGraphics bitmap images using native AppKit rendering.
 public enum SVGRasterizer: Sendable {
-    /// Rasterizes an SVG file from the given URL to a CGImage at the specified DPI (default 144.0 DPI / 2x Retina scale).
-    /// Returns `nil` if the file cannot be opened, has non-positive dimensions, or rendering fails.
     public static func rasterize(from url: URL, targetDPI: CGFloat = 144.0) -> CGImage? {
         guard let image = NSImage(contentsOf: url),
               image.isValid,

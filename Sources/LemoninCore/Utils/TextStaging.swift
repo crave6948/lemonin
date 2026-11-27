@@ -1,6 +1,5 @@
 import Foundation
 
-/// Represents an isolated temporary `.txt` file staged inside a `0o700` per-run directory.
 public struct StagedTextFile: Sendable, Equatable {
     public let directoryURL: URL
     public let fileURL: URL
@@ -10,16 +9,12 @@ public struct StagedTextFile: Sendable, Equatable {
         self.fileURL = fileURL
     }
 
-    /// Removes the isolated staging directory and its contents unconditionally.
     public func cleanup(fileManager: FileManager = .default) {
         try? fileManager.removeItem(at: directoryURL)
     }
 }
 
-/// Stages raw dragged or clipboard text into a short-lived isolated `.txt` file with restricted permissions.
 public enum TextStaging {
-    /// Writes UTF-8 text into a `0o700` per-run directory under `fileManager.temporaryDirectory`
-    /// as `<prefix>_yyyy-MM-dd_HHmmss.txt` (`0o600`).
     public static func stage(
         _ text: String,
         prefix: String = "Text",
@@ -71,7 +66,6 @@ public enum TextStaging {
         return StagedTextFile(directoryURL: directoryURL, fileURL: fileURL)
     }
 
-    /// Stages `text` into an isolated temp `.txt` file, executes `operation`, and cleans up in `defer`.
     public static func withStagedTextFile<T>(
         _ text: String,
         prefix: String = "Text",

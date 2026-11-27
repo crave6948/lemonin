@@ -23,7 +23,6 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// View model backing SettingsView to manage UI state without reliance on external Swift macros.
 @MainActor
 public final class SettingsViewModel: ObservableObject {
     @Published public var selectedTab: SettingsTab = .general
@@ -34,7 +33,6 @@ public final class SettingsViewModel: ObservableObject {
     @Published public var bannerMessage: String? = nil
     @Published public var allowedAppsMessage: String? = nil
 
-    // Custom trigger keybind recording state
     @Published public var isRecordingKeybind: Bool = false
     @Published public var recordingPreviewChips: [String] = []
     @Published public var keybindValidationMessage: String? = nil
@@ -181,8 +179,6 @@ public final class SettingsViewModel: ObservableObject {
             NSWorkspace.shared.open(url)
         }
     }
-
-    // MARK: - Trigger Keybind Actions
 
     public func selectTriggerMode(_ mode: TriggerMode) {
         keybindValidationMessage = nil
@@ -368,8 +364,6 @@ public final class SettingsViewModel: ObservableObject {
         preferences.setEnabledSlices(current, for: selectedCategory)
     }
 
-    // MARK: - Pipeline Actions
-
     public func togglePipeline(_ pipeline: ConversionPipeline) {
         var updated = pipeline
         updated.isEnabled.toggle()
@@ -407,8 +401,6 @@ public final class SettingsViewModel: ObservableObject {
         try? FileManager.default.createDirectory(at: preferences.backupsDirectoryURL, withIntermediateDirectories: true)
         NSWorkspace.shared.open(preferences.backupsDirectoryURL)
     }
-
-    // MARK: - Allowed Source Applications
 
     public func allowedSourceAppDescriptors() -> [AllowedSourceAppDescriptor] {
         preferences.allowedSourceBundleIDs.map {
@@ -469,7 +461,6 @@ public struct SettingsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Tab Selector Header
             Picker("", selection: Binding(
                 get: { viewModel.selectedTab },
                 set: { viewModel.selectedTab = $0 }
@@ -486,7 +477,6 @@ public struct SettingsView: View {
 
             Divider()
 
-            // Tab Content
             Group {
                 switch viewModel.selectedTab {
                 case .general:
@@ -534,17 +524,13 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 1: General
-
     private var generalTabView: some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 18) {
-                // Trigger Keybind Section
                 triggerKeybindSection
 
                 Divider()
 
-                // Sound Effects Toggle
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Enable Sound Effects", isOn: Binding(
                         get: { preferences.isSoundEffectsEnabled },
@@ -559,20 +545,17 @@ public struct SettingsView: View {
 
                 Divider()
 
-                // Output Destination Section
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Converted File Destination")
                         .font(.headline)
 
                     VStack(alignment: .leading, spacing: 10) {
-                        // 1. Checkbox Toggle
                         Toggle("Save in the same folder as the source file", isOn: Binding(
                             get: { preferences.saveInSameFolderAsSource },
                             set: { preferences.saveInSameFolderAsSource = $0 }
                         ))
                         .toggleStyle(.checkbox)
 
-                        // 2. Custom Output Folder (Always visible, 100% interactive)
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Custom Output Folder:")
                                 .font(.subheadline)
@@ -595,7 +578,6 @@ public struct SettingsView: View {
                         }
                         .padding(.leading, 20)
 
-                        // 3. Clear Helper Guidance
                         Text("When enabled, dropped files save alongside originals. Dragged text, clipboard conversions, and fallback outputs save to the custom folder (or Downloads).")
                             .font(.caption)
                             .foregroundColor(.secondary)
@@ -605,7 +587,6 @@ public struct SettingsView: View {
 
                 Divider()
 
-                // Multi-layer Slices Style
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Multi-layer Slices Style")
                         .font(.headline)
@@ -622,7 +603,6 @@ public struct SettingsView: View {
 
                 Divider()
 
-                // Allowed Source Applications
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -697,7 +677,6 @@ public struct SettingsView: View {
 
                 Divider()
 
-                // Launch at Login Toggle
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Launch lemonin at Login", isOn: Binding(
                         get: { preferences.launchAtLogin },
@@ -734,7 +713,6 @@ public struct SettingsView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
 
-            // Active trigger selector (mutually exclusive: Default Shift OR Custom Keybind)
             Picker("Active Trigger", selection: Binding<TriggerMode>(
                 get: { effectiveMode },
                 set: { viewModel.selectTriggerMode($0) }
@@ -746,7 +724,6 @@ public struct SettingsView: View {
             .labelsHidden()
             .disabled(!viewModel.canUseCustomKeybind)
 
-            // Permission lock warning
             if !viewModel.canUseCustomKeybind {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -781,7 +758,6 @@ public struct SettingsView: View {
                 .cornerRadius(8)
             }
 
-            // Custom combo chips + recorder controls
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 10) {
                     Group {
@@ -861,7 +837,6 @@ public struct SettingsView: View {
                     }
                 }
 
-                // Left / Right modifier radio buttons
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Left / Right Modifiers:")
                         .font(.subheadline)
@@ -916,8 +891,6 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 2: Slices
-
     private var slicesTabView: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -941,7 +914,6 @@ public struct SettingsView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
 
-            // Slice list
             let currentSlices = preferences.enabledSlices(for: viewModel.selectedCategory)
             let allCandidates = viewModel.selectedCategory.allPossibleTargetFormats
             let displayFormats = currentSlices + allCandidates.filter { !currentSlices.contains($0) }
@@ -1012,11 +984,8 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 3: Pipelines
-
     private var pipelinesTabView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Header
             VStack(alignment: .leading, spacing: 2) {
                 Text("Custom Conversion Pipelines")
                     .font(.headline)
@@ -1025,7 +994,6 @@ public struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
-            // Toolbar Actions
             FlowLayout(spacing: 6) {
                 Button(action: {
                     viewModel.pipelineToEdit = nil
@@ -1111,7 +1079,6 @@ public struct SettingsView: View {
                                         .foregroundColor(.secondary)
                                 }
 
-                                // Step badge chain
                                 FlowLayout(spacing: 4) {
                                     ForEach(Array(pipeline.steps.enumerated()), id: \.element.id) { idx, step in
                                         Text(step.displayName)
@@ -1183,8 +1150,6 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 4: Permissions
-
     private var permissionsTabView: some View {
         GeometryReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
@@ -1207,7 +1172,6 @@ public struct SettingsView: View {
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 16)
 
-                    // Status breakdown card
                     VStack(alignment: .leading, spacing: 8) {
                         permissionStatusRow(
                             title: "Accessibility",
@@ -1409,4 +1373,3 @@ private struct FlowLayout: Layout {
         return (rows: rows, totalSize: CGSize(width: maxRowWidth, height: totalHeight))
     }
 }
-

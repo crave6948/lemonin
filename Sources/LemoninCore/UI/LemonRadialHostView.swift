@@ -1,12 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// AppKit hosting view that wraps `LemonRadialView` for embedding in macOS overlay windows and panels.
 public final class LemonRadialHostView: NSHostingView<LemonRadialView> {
     public let viewModel: LemonRadialViewModel
 
-    // MARK: - LemonSliceItem Initializers
-
     public convenience init(
         items: [LemonSliceItem],
         sourceURL: URL? = nil,
@@ -56,8 +53,6 @@ public final class LemonRadialHostView: NSHostingView<LemonRadialView> {
         super.init(rootView: radialView)
     }
 
-    // MARK: - Legacy TargetFormat Initializers (Backward Compatibility)
-
     public convenience init(
         slices: [TargetFormat],
         sourceURL: URL? = nil,
@@ -94,8 +89,6 @@ public final class LemonRadialHostView: NSHostingView<LemonRadialView> {
         )
         super.init(rootView: radialView)
     }
-
-    // MARK: - Configuration Methods
 
     public func configure(
         items: [LemonSliceItem],

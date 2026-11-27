@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 
-/// Engine coordinating multi-step conversions and chained actions.
 public struct PipelineEngine: Sendable {
     public static let maxCommandTextBytes = 128 * 1024
     public static let defaultMaxStdoutBytes = 10 * 1024 * 1024
@@ -31,7 +30,6 @@ public struct PipelineEngine: Sendable {
         self.customWorkspaceManager = workspaceManager
     }
 
-    /// Strips at most one trailing `\r\n` or `\n` using Unicode scalars so `\r\n\r\n` loses only one line ending.
     public static func stripSingleTrailingNewline(_ text: String) -> String {
         var scalars = text.unicodeScalars
         if scalars.last == "\n" {
@@ -43,14 +41,6 @@ public struct PipelineEngine: Sendable {
         return String(scalars)
     }
 
-    /// Executes the given pipeline sequentially on the source file.
-    ///
-    /// - Parameters:
-    ///   - pipeline: The sequence of conversion and action steps to execute.
-    ///   - sourceURL: The initial source file on disk.
-    ///   - destinationFolder: Optional directory where persistent outputs should be saved (defaults to sourceURL's folder).
-    ///   - isSourcePersistent: Whether `sourceURL` is a persistent file on disk (`false` for ephemeral staged text).
-    /// - Returns: A `PipelineExecutionResult` summarizing the execution.
     public func execute(
         pipeline: ConversionPipeline,
         sourceURL: URL,
@@ -64,7 +54,6 @@ public struct PipelineEngine: Sendable {
             throw PipelineError.sourceFileNotFound(sourceURL)
         }
 
-        // Resolve active clipboard manager cleanly across concurrency boundaries
         let activeClipboard: any ClipboardManaging
         if let custom = self.customClipboardManager {
             activeClipboard = custom
@@ -72,7 +61,6 @@ public struct PipelineEngine: Sendable {
             activeClipboard = await MainActor.run { SystemClipboardManager.shared }
         }
 
-        // Resolve active workspace manager cleanly across concurrency boundaries
         let activeWorkspace: any WorkspaceManaging
         if let custom = self.customWorkspaceManager {
             activeWorkspace = custom
@@ -80,7 +68,6 @@ public struct PipelineEngine: Sendable {
             activeWorkspace = await MainActor.run { SystemWorkspaceManager.shared }
         }
 
-        // Calculate explicit persistent destination folder to prevent data loss
         let persistentFolder: URL
         if let destinationFolder {
             persistentFolder = destinationFolder
@@ -90,7 +77,6 @@ public struct PipelineEngine: Sendable {
             persistentFolder = await MainActor.run { AppPreferences.shared.configuredOutputFolderURL }
         }
 
-        // Isolated temporary directory for this specific pipeline run
         let sessionID = UUID().uuidString
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_pipeline_\(sessionID)", isDirectory: true)
         try FileManager.default.createDirectory(
@@ -107,7 +93,6 @@ public struct PipelineEngine: Sendable {
         var hasActiveArtifact = true
         var producedText: String? = nil
 
-        // Guaranteed cleanup of temp directory and all intermediate files
         defer {
             try? FileManager.default.removeItem(at: tempDir)
         }
@@ -230,7 +215,6 @@ public struct PipelineEngine: Sendable {
                 // Never point {dir} or default workingDirectory at ephemeral temp directories
                 let effectiveDirURL = isCurrentPersistent ? currentURL.deletingLastPathComponent() : persistentFolder
 
-                // Load text for {text} and/or LEMONIN_TEXT safely
                 let textCheckTemplates = [trimmedCommand, trimmedArgs, expandedCommand, trimmedOnError, expandedOnError]
                 let usesTextPlaceholder = textCheckTemplates.contains { $0.contains("{text}") }
                 let usesLemoninTextEnv = textCheckTemplates.contains { $0.contains("LEMONIN_TEXT") }
@@ -538,7 +522,6 @@ public struct PipelineEngine: Sendable {
                     hasActiveArtifact = true
                     producedText = decodedStdout
 
-                    // Terminal convenience: auto-copy stdout when this is the final step
                     if index == pipeline.steps.count - 1 {
                         do {
                             try await activeClipboard.copy(text: normalized)
@@ -843,10 +826,7 @@ public struct PipelineEngine: Sendable {
     }
 }
 
-// MARK: - ConversionEngine Extension
-
 extension ConversionEngine {
-    /// Executes a custom conversion and action pipeline.
     public func execute(
         pipeline: ConversionPipeline,
         sourceURL: URL,
@@ -869,9 +849,6 @@ extension ConversionEngine {
     }
 }
 
-// MARK: - Shell Process & Placeholder Utilities
-
-/// Expands `{arguments}` in a command template (or appends non-empty arguments if `{arguments}` is omitted).
 public func expandCommandArguments(in template: String, arguments: String) -> String {
     if template.contains("{arguments}") {
         return template.replacingOccurrences(of: "{arguments}", with: arguments)
@@ -1288,15 +1265,12 @@ private func scanCommandTemplate(
     return (String(result), nil)
 }
 
-/// Returns the first shell-escaped placeholder embedded inside an unsafe quote, escape, or backtick context, if any.
 public func findQuoteEmbeddedPlaceholder(in template: String) -> String? {
     scanCommandTemplate(template, replacements: [:]).quoteEmbeddedPlaceholder
 }
 
-/// Safely escapes a string for use as a single POSIX shell argument.
 public func shellEscape(_ string: String) -> String {
     guard !string.isEmpty else { return "''" }
-    // Enclose in single quotes and escape any internal single quotes as '\''
     return "'" + string.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
@@ -1327,7 +1301,6 @@ private func replacePlaceholdersSinglePass(
     return result
 }
 
-/// Resolves placeholders for shell execution via runtime environment-variable indirection (`"$LEMONIN_*"`).
 public func resolveCommandPlaceholdersForExecution(
     in template: String,
     arguments: String,
@@ -1353,7 +1326,6 @@ public func resolveCommandPlaceholdersForExecution(
     return scan.resolved
 }
 
-/// Resolves placeholders for a shell command in a single quote-aware pass, applying POSIX escaping to file paths and text.
 public func resolveCommandPlaceholders(
     in template: String,
     currentURL: URL,
@@ -1372,10 +1344,8 @@ public func resolveCommandPlaceholders(
     let escapedExt = shellEscape(ext)
     let escapedDir = shellEscape(dir)
 
-    // 1. Resolve {arguments} on the raw template first (never re-scan substituted values)
     let working = expandCommandArguments(in: template, arguments: arguments)
 
-    // 2. Quote-aware single-pass validation, exact-quote unwrapping, and placeholder substitution
     var tokenMap: [String: String] = [
         "{input}": escapedInput,
         "{output}": escapedOutput,
@@ -1394,7 +1364,6 @@ public func resolveCommandPlaceholders(
     return scan.resolved
 }
 
-/// Resolves placeholders as raw filesystem paths for Swift FileManager (NO QUOTES).
 public func resolvePathPlaceholders(
     in template: String,
     currentURL: URL,
@@ -1415,7 +1384,6 @@ public func resolvePathPlaceholders(
     return replacePlaceholdersSinglePass(in: template, replacements: replacements)
 }
 
-/// Generates an environment dictionary with common PATH directories auto-injected.
 public func makeEnvironmentWithInjectedPath() -> [String: String] {
     var env = ProcessInfo.processInfo.environment
     for key in ["LEMONIN_INPUT", "LEMONIN_OUTPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_DIR", "LEMONIN_TEXT"] {
@@ -1440,7 +1408,6 @@ public func makeEnvironmentWithInjectedPath() -> [String: String] {
     let combined = (standardPaths + existingPath.components(separatedBy: ":"))
         .filter { !$0.isEmpty }
 
-    // Deduplicate while preserving order
     var seen = Set<String>()
     var uniquePaths: [String] = []
     for path in combined {
@@ -1453,7 +1420,6 @@ public func makeEnvironmentWithInjectedPath() -> [String: String] {
     return env
 }
 
-/// Detailed result from executing a shell subprocess.
 public struct ShellProcessResult: Sendable, Equatable {
     public let exitCode: Int32
     public let standardOutput: String
@@ -1488,7 +1454,6 @@ public struct ShellProcessResult: Sendable, Equatable {
     }
 }
 
-/// Thread-safe bounded buffer for capturing subprocess output data under Swift 6.
 final class ProcessBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
@@ -1641,7 +1606,6 @@ private func drainPipeToEOF(
     }
 }
 
-/// Runs a shell command asynchronously with race-free EOF pipe draining, bounded memory capture, and cancellation.
 public func runShellProcessDetailed(
     interpreter: String,
     command: String,
@@ -1685,7 +1649,7 @@ public func runShellProcessDetailed(
                 return
             }
 
-            group.enter() // 1: termination
+            group.enter()
             process.terminationHandler = { proc in
                 terminationState.update(status: proc.terminationStatus, reason: proc.terminationReason)
                 group.leave()
@@ -1706,8 +1670,8 @@ public func runShellProcessDetailed(
             let stdoutHandle = stdoutPipe.fileHandleForReading
             let stderrHandle = stderrPipe.fileHandleForReading
 
-            group.enter() // 2: stdout EOF drain
-            group.enter() // 3: stderr EOF drain
+            group.enter()
+            group.enter()
 
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
@@ -1746,7 +1710,6 @@ public func runShellProcessDetailed(
     }
 }
 
-/// Runs a shell command asynchronously with robust non-blocking pipe draining and cancellation support.
 public func runShellProcess(
     interpreter: String,
     command: String,

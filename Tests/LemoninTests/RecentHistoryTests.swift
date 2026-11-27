@@ -86,14 +86,12 @@ struct RecentHistoryTests {
         assert(item.targetExtension == "PNG", "Item targetExtension should be capitalized PNG")
         assert(item.displayTitle == "document.pdf ➔ PNG", "Display title mismatch")
 
-        // File exists test
         let dummyData = Data("hello".utf8)
         try? dummyData.write(to: tempOutput)
         assert(item.fileExists == true, "fileExists should be true when file exists on disk")
         try? FileManager.default.removeItem(at: tempOutput)
         assert(item.fileExists == false, "fileExists should be false when file is removed")
 
-        // Test fallback extension
         let noExtItem = ConversionHistoryItem(
             sourceName: "unknown",
             outputURL: tempDir.appendingPathComponent("noext")
@@ -139,7 +137,6 @@ struct RecentHistoryTests {
         let (prefs, _, cleanupPrefs) = makeIsolatedPreferences(tempDir: tempDir)
         defer { cleanupPrefs() }
 
-        // 1. Legacy JSON without sourceURLs or conversionKind must decode cleanly
         let legacyID = UUID()
         let legacyJSON = """
         {
@@ -162,7 +159,6 @@ struct RecentHistoryTests {
         assert(legacyRepeat.isAvailable == false, "Legacy item without sourceURLs should not be repeatable")
         assert(legacyRepeat.menuTitle == "Repeat (Source Unavailable)", "Legacy item menuTitle mismatch: \(legacyRepeat.menuTitle)")
 
-        // 2. Round-trip .format(.webp), .mergePDF, and .pipeline(id:name:)
         let formatItem = ConversionHistoryItem(
             sourceURL: URL(fileURLWithPath: "/tmp/a.png"),
             outputURL: URL(fileURLWithPath: "/tmp/a.webp"),
@@ -187,7 +183,6 @@ struct RecentHistoryTests {
             assert(roundTripped == item, "Round-trip failed for \(item)")
         }
 
-        // 3. Unknown future conversionKind payload must fall back cleanly to nil instead of failing decode
         let unknownKindJSON = """
         {
           "id": "\(UUID().uuidString)",
@@ -204,7 +199,6 @@ struct RecentHistoryTests {
     }
 
     static func testMiddleTruncationAndCompactTitles() {
-        // 1. Short filename (< 22 characters)
         let shortItem = ConversionHistoryItem(
             sourceName: "short.png",
             outputURL: URL(fileURLWithPath: "/tmp/short.pdf")
@@ -213,8 +207,7 @@ struct RecentHistoryTests {
         assert(shortItem.shortDisplayTitle() == "short.png ➔ PDF", "Short title mismatch")
         assert(shortItem.displayTitle == "short.png ➔ PDF", "Full display title mismatch")
 
-        // 2. Exact 22-character filename
-        let exact22 = "123456789012345678.png" // 18 + 4 = 22 characters
+        let exact22 = "123456789012345678.png"
         assert(exact22.count == 22, "Precondition failed: exact22 must be exactly 22 chars")
         let exactItem = ConversionHistoryItem(
             sourceName: exact22,
@@ -223,8 +216,7 @@ struct RecentHistoryTests {
         assert(exactItem.compactSourceName() == exact22, "Exact 22-character name should not be truncated")
         assert(exactItem.shortDisplayTitle() == "\(exact22) ➔ PDF", "Exact 22 title mismatch")
 
-        // 3. Long filename (> 22 characters)
-        let longName = "Screen Shot 2026-11-15 at 17.50.01.png" // 39 characters
+        let longName = "Screen Shot 2026-11-15 at 17.50.01.png"
         let longItem = ConversionHistoryItem(
             sourceName: longName,
             outputURL: URL(fileURLWithPath: "/tmp/long.png")
@@ -235,15 +227,13 @@ struct RecentHistoryTests {
         assert(longItem.shortDisplayTitle() == "Screen Sho…7.50.01.png ➔ PNG", "Short display title mismatch")
         assert(longItem.displayTitle == "Screen Shot 2026-11-15 at 17.50.01.png ➔ PNG", "Full displayTitle must remain untruncated")
 
-        // 4. Edge cases: maxLength < 3
         assert(ConversionHistoryItem.truncateMiddle("abcdef", maxLength: 2) == "ab", "maxLength 2 should take prefix")
         assert(ConversionHistoryItem.truncateMiddle("abcdef", maxLength: 1) == "a", "maxLength 1 should take prefix")
         assert(ConversionHistoryItem.truncateMiddle("abcdef", maxLength: 0) == "", "maxLength 0 should return empty")
         assert(ConversionHistoryItem.truncateMiddle("abcdef", maxLength: -3) == "", "Negative maxLength should return empty")
         assert(ConversionHistoryItem.truncateMiddle("abcdef", maxLength: 3) == "a…f", "maxLength 3 should be 1 char + … + 1 char")
 
-        // 5. Unicode / Thai characters handling
-        let thaiLong = "รายงานการประชุมประจำปี_2026_แก้ไขล่าสุด.pdf" // > 22 characters
+        let thaiLong = "รายงานการประชุมประจำปี_2026_แก้ไขล่าสุด.pdf"
         let compactThai = ConversionHistoryItem.truncateMiddle(thaiLong, maxLength: 22)
         assert(compactThai.count == 22, "Thai compact count must be 22 characters")
         assert(compactThai.contains("…"), "Thai compact must contain ellipsis")
@@ -297,7 +287,6 @@ struct RecentHistoryTests {
         assert(manager.items[0].sourceName == "source_15.png", "Newest recorded item should be at index 0")
         assert(manager.items[9].sourceName == "source_6.png", "Oldest kept item should be item 6")
 
-        // Custom capacity test
         let smallManager = ConversionHistoryManager(defaults: defaults, maxItems: 3, storageKey: "custom_key")
         for i in 1...5 {
             smallManager.record(
@@ -325,7 +314,6 @@ struct RecentHistoryTests {
         assert(manager.items.count == 3, "Initial count should be 3")
         assert(manager.items[0].outputURL == out3, "Newest should be out3")
 
-        // Re-record out1 (same outputURL)
         manager.record(sourceURL: URL(fileURLWithPath: "/tmp/src1_updated.png"), outputURL: out1)
 
         assert(manager.items.count == 3, "Count should remain 3 after re-recording existing outputURL")
@@ -358,7 +346,6 @@ struct RecentHistoryTests {
         manager1.record(sourceURL: URL(fileURLWithPath: "/tmp/1.png"), outputURL: URL(fileURLWithPath: "/tmp/1.pdf"))
         manager1.record(sourceURL: URL(fileURLWithPath: "/tmp/2.png"), outputURL: URL(fileURLWithPath: "/tmp/2.pdf"))
 
-        // Create new manager instance referencing the same defaults
         let manager2 = ConversionHistoryManager(defaults: defaults, storageKey: storageKey)
         assert(manager2.items.count == 2, "Manager 2 should reload 2 persisted items")
         assert(manager2.items[0].sourceName == "2.png", "Item 2 should be at index 0")
@@ -382,7 +369,6 @@ struct RecentHistoryTests {
         manager.record(sourceURL: URL(fileURLWithPath: "/tmp/missing.png"), outputURL: missingOut)
         manager.record(sourceURL: URL(fileURLWithPath: "/tmp/existing.png"), outputURL: existingOut)
 
-        // 1. Verify menu entry descriptors reflect file existence accurately
         let entries = ConversionHistoryActionHelper.menuEntries(from: manager)
         assert(entries.count == 2, "Expected 2 menu entries")
 
@@ -400,7 +386,6 @@ struct RecentHistoryTests {
         assert(missingEntry.openTitle == "Open File (Missing)", "Missing openTitle mismatch")
         assert(missingEntry.revealTitle == "Reveal in Finder (Missing)", "Missing revealTitle mismatch")
 
-        // Test long filename in ConversionHistoryMenuEntry
         let longSourceItem = ConversionHistoryItem(
             sourceName: "A_Very_Long_Document_Filename_That_Exceeds_Twenty_Two_Chars.pdf",
             outputURL: URL(fileURLWithPath: "/tmp/out.png")
@@ -409,7 +394,6 @@ struct RecentHistoryTests {
         assert(longMenuEntry.title == "A_Very_Lon…o_Chars.pdf ➔ PNG", "Long entry title should be middle truncated: \(longMenuEntry.title)")
         assert(longMenuEntry.toolTip == "A_Very_Long_Document_Filename_That_Exceeds_Twenty_Two_Chars.pdf ➔ PNG", "Long entry toolTip must retain full untruncated display title")
 
-        // 2. Verify workspace dispatching for existing vs missing files
         let mock = MockWorkspaceManager()
 
         let openedExisting = ConversionHistoryActionHelper.openHistoryItem(outputURL: existingEntry.outputURL, workspaceManager: mock)
@@ -430,7 +414,6 @@ struct RecentHistoryTests {
         assert(revealedMissing == false, "Revealing missing file must return false")
         assert(mock.activateFileViewerCallCount == 1, "Missing file must not invoke workspaceManager.activateFileViewerSelecting")
 
-        // 3. Verify clear history helper
         ConversionHistoryActionHelper.clearHistory(using: manager)
         assert(manager.items.isEmpty, "History manager items should be empty after clearHistory")
         assert(ConversionHistoryActionHelper.menuEntries(from: manager).isEmpty, "Menu entries should be empty after clearHistory")
@@ -445,11 +428,9 @@ struct RecentHistoryTests {
         assert(manager.items.isEmpty, "Fresh manager should have empty items")
         assert(manager.items.first == nil, "items.first should be nil on empty manager")
 
-        // Clear on empty manager should not crash or throw
         manager.clear()
         assert(manager.items.isEmpty, "Items should still be empty after clear")
 
-        // Reload on empty should remain empty
         manager.reload()
         assert(manager.items.isEmpty, "Items should still be empty after reload")
     }
@@ -462,7 +443,6 @@ struct RecentHistoryTests {
         let (prefs, _, cleanupPrefs) = makeIsolatedPreferences(tempDir: tempDir)
         defer { cleanupPrefs() }
 
-        // Configure custom enabled slices and pipelines
         prefs.setEnabledSlices([.webp, .jpeg, .pdf, .heic], for: .image)
 
         let imagePipe = ConversionPipeline(
@@ -509,7 +489,6 @@ struct RecentHistoryTests {
         let pngSource = tempDir.appendingPathComponent("photo.png")
         try createSyntheticPNG(at: pngSource)
 
-        // 1. Existing single PNG -> PDF
         let pdfOut = tempDir.appendingPathComponent("photo.pdf")
         let pdfHistoryItem = ConversionHistoryItem(
             sourceURL: pngSource,
@@ -526,7 +505,6 @@ struct RecentHistoryTests {
         assert(desc1.pipelineOptions.map(\.title) == ["PNG & Reveal", "Save TIFF"],
                "Pipeline options should include only enabled image pipelines, got \(desc1.pipelineOptions)")
 
-        // 2. Original target format disabled in Settings: sameConversionAction STILL works!
         prefs.setEnabledSlices([.webp, .jpeg], for: .image)
         let descDisabledTarget = ConversionHistoryActionHelper.repeatDescriptor(for: pdfHistoryItem, preferences: prefs)
         assert(descDisabledTarget.isAvailable == true, "Repeat should still be available")
@@ -534,7 +512,6 @@ struct RecentHistoryTests {
         assert(descDisabledTarget.formatOptions.map(\.action) == [.format(.webp), .format(.jpeg)],
                "Format options must reflect currently enabled slices")
 
-        // 3. Pipeline history item excludes itself from pipelineOptions, keeps formatOptions
         let pipeHistoryItem = ConversionHistoryItem(
             sourceURL: pngSource,
             outputURL: tempDir.appendingPathComponent("photo_out.png"),
@@ -547,7 +524,6 @@ struct RecentHistoryTests {
         assert(descPipe.pipelineOptions.map(\.title) == ["Save TIFF"], "Same pipeline must be excluded from new pipeline options")
         assert(descPipe.formatOptions.map(\.action) == [.format(.webp), .format(.jpeg)], "Enabled format options should be offered")
 
-        // 4. Deleted pipeline history item
         let deletedPipeItem = ConversionHistoryItem(
             sourceURL: pngSource,
             outputURL: tempDir.appendingPathComponent("deleted.png"),
@@ -559,7 +535,6 @@ struct RecentHistoryTests {
         assert(descDeletedPipe.sameConversionAction == nil, "Deleted pipeline same action must be nil")
         assert(!descDeletedPipe.formatOptions.isEmpty, "Alternative format options should still be available")
 
-        // 5. Missing source file on disk
         let missingItem = ConversionHistoryItem(
             sourceURL: tempDir.appendingPathComponent("gone.png"),
             outputURL: pdfOut,
@@ -569,7 +544,6 @@ struct RecentHistoryTests {
         assert(descMissing.isAvailable == false, "Missing source must disable Repeat")
         assert(descMissing.menuTitle == "Repeat (Source Missing)", "Missing source menu title mismatch")
 
-        // 6. Ephemeral source (sourceURLs == [])
         let ephemeralItem = ConversionHistoryItem(
             sourceURLs: [],
             sourceName: "Text_2026-11-20.txt",
@@ -580,7 +554,6 @@ struct RecentHistoryTests {
         assert(descEphemeral.isAvailable == false, "Ephemeral item must disable Repeat")
         assert(descEphemeral.menuTitle == "Repeat (Source Unavailable)", "Ephemeral menu title mismatch")
 
-        // 7. Directory URL in sourceURLs must be rejected safely
         let folderURL = tempDir.appendingPathComponent("some_folder", isDirectory: true)
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
         let dirItem = ConversionHistoryItem(
@@ -593,7 +566,6 @@ struct RecentHistoryTests {
         assert(descDir.isAvailable == false, "Directory source must disable Repeat")
         assert(descDir.menuTitle == "Repeat (Source Missing)", "Directory source should report missing")
 
-        // 8. Disabled, incompatible, and empty pipelines must disable Same Pipeline while keeping alternative formats
         let disabledPipeItem = ConversionHistoryItem(
             sourceURL: pngSource,
             outputURL: tempDir.appendingPathComponent("disabled_pipe.png"),
@@ -627,7 +599,6 @@ struct RecentHistoryTests {
                "Empty pipeline title mismatch: \(String(describing: descEmptyPipe.sameConversionTitle))")
         assert(descEmptyPipe.sameConversionAction == nil, "Empty pipeline must not offer Same Pipeline action")
 
-        // 9. Mixed [.image, .pdf] multi-file history entry computes intersection in .image order
         let pdfSource = tempDir.appendingPathComponent("source_doc.pdf")
         let dummyPDF = PDFDocument()
         dummyPDF.insert(PDFPage(), at: 0)
@@ -674,7 +645,6 @@ struct RecentHistoryTests {
         historyManager.record(sourceURL: sourcePNG, outputURL: firstJPG, conversionKind: .format(.jpeg))
         let originalItem = historyManager.items[0]
 
-        // 1. Repeat same conversion -> collision-free photo (1).jpg recorded at index 0
         let sameResults = try await ConversionHistoryActionHelper.repeatHistoryItem(
             originalItem,
             action: .format(.jpeg),
@@ -691,11 +661,9 @@ struct RecentHistoryTests {
         assert(historyManager.items[0].sourceURLs == [sourcePNG], "Repeated item must preserve original sourceURL")
         assert(historyManager.items[0].conversionKind == .format(.jpeg), "Repeated item must preserve conversionKind")
 
-        // Remove JPEG outputs to prove repeating onto PDF uses original sourcePNG (not JPEG)
         try? FileManager.default.removeItem(at: firstJPG)
         try? FileManager.default.removeItem(at: secondJPG)
 
-        // 2. Repeat same source file on a new conversion type (.pdf)
         let newFormatResults = try await ConversionHistoryActionHelper.repeatHistoryItem(
             originalItem,
             action: .format(.pdf),
@@ -739,7 +707,6 @@ struct RecentHistoryTests {
         let mockWorkspace = MockWorkspaceManager()
         let mockClipboard = MockClipboardManager()
 
-        // 1. Multi-file PDF merge repeat (same + new format)
         let firstCombined = try await engine.mergeToPDF(sourceURLs: [pngA, pngB], destinationFolder: outDir)
         historyManager.record(sourceURLs: [pngA, pngB], outputURL: firstCombined, conversionKind: .mergePDF)
         let mergeItem = historyManager.items[0]
@@ -773,7 +740,6 @@ struct RecentHistoryTests {
         assert(multiFormatResults.count == 2, "Repeating multi-file history entry as JPEG should convert both files")
         assert(multiFormatResults.allSatisfy { FileManager.default.fileExists(atPath: $0.outputURL.path) }, "All repeated JPEG files must exist")
 
-        // 2. Pipeline repeat using MockWorkspaceManager (no Finder popups)
         let customPipeline = ConversionPipeline(
             id: "tiff-and-reveal",
             name: "TIFF & Reveal",
@@ -817,7 +783,6 @@ struct RecentHistoryTests {
         let (prefs, _, cleanupPrefs) = makeIsolatedPreferences(tempDir: tempDir)
         defer { cleanupPrefs() }
 
-        // 1. Ephemeral item throws sourceUnavailable
         let ephemeral = ConversionHistoryItem(
             sourceURLs: [],
             sourceName: "Text_2026-11-20.txt",
@@ -836,7 +801,6 @@ struct RecentHistoryTests {
         }
         assert(threwUnavailable, "Expected ConversionHistoryRepeatError.sourceUnavailable for ephemeral item")
 
-        // 2. Deleted source file throws sourceNotFound
         let disappearingSource = tempDir.appendingPathComponent("temp_source.png")
         try createSyntheticPNG(at: disappearingSource)
         let item = ConversionHistoryItem(
@@ -858,7 +822,6 @@ struct RecentHistoryTests {
         }
         assert(threwNotFound, "Expected ConversionHistoryRepeatError.sourceNotFound when source file is deleted")
 
-        // 3. noConvertibleSources when target matches source format
         let validSource = tempDir.appendingPathComponent("valid_source.png")
         try createSyntheticPNG(at: validSource)
         let validItem = ConversionHistoryItem(
@@ -878,7 +841,6 @@ struct RecentHistoryTests {
         }
         assert(threwNoConvertible, "Expected ConversionHistoryRepeatError.noConvertibleSources(.png)")
 
-        // 4. Disabled pipeline throws pipelineDisabled
         let disabledPipe = ConversionPipeline(
             id: "disabled-exec",
             name: "Disabled Pipe",
@@ -898,7 +860,6 @@ struct RecentHistoryTests {
         }
         assert(threwDisabled, "Expected ConversionHistoryRepeatError.pipelineDisabled")
 
-        // 5. Incompatible pipeline throws pipelineIncompatible
         let videoPipe = ConversionPipeline(
             id: "video-exec",
             name: "Video Only",
@@ -918,7 +879,6 @@ struct RecentHistoryTests {
         }
         assert(threwIncompatible, "Expected ConversionHistoryRepeatError.pipelineIncompatible")
 
-        // 6. Cooperative cancellation throws CancellationError
         let cancelledTask = Task {
             try await Task.sleep(nanoseconds: 50_000_000)
             try await ConversionHistoryActionHelper.repeatHistoryItem(

@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 
-/// Represents the detected content in the clipboard for conversion.
 public enum ClipboardContent: Sendable, Equatable {
     case fileURLs([URL])
     case rawImageData(Data)
@@ -9,7 +8,6 @@ public enum ClipboardContent: Sendable, Equatable {
     case empty
 }
 
-/// Abstract interface for clipboard operations, isolated to MainActor.
 @MainActor
 public protocol ClipboardManaging: Sendable {
     func copy(imageAt url: URL, isPersistent: Bool) throws
@@ -18,7 +16,6 @@ public protocol ClipboardManaging: Sendable {
     func readContent() -> ClipboardContent
 }
 
-/// Production clipboard manager using macOS NSPasteboard.general.
 @MainActor
 public final class SystemClipboardManager: ClipboardManaging {
     public static let shared = SystemClipboardManager()
@@ -33,7 +30,6 @@ public final class SystemClipboardManager: ClipboardManaging {
 
         let success: Bool
         if isPersistent {
-            // Write both image data and persistent file URL
             success = pasteboard.writeObjects([image, url as NSURL])
         } else {
             // Ephemeral intermediate file: write ONLY image representation to prevent dangling URL
@@ -65,14 +61,12 @@ public final class SystemClipboardManager: ClipboardManaging {
 
     public func readContent() -> ClipboardContent {
         let pasteboard = NSPasteboard.general
-        // 1. Check file URLs copied in Finder (never fall through to filename string)
         if let fileURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !fileURLs.isEmpty {
             let existingURLs = fileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
             return existingURLs.isEmpty ? .empty : .fileURLs(existingURLs)
         }
 
-        // 2. Check raw image data (PNG / TIFF / NSImage)
         if let pngData = pasteboard.data(forType: .png), !pngData.isEmpty {
             return .rawImageData(pngData)
         }
@@ -83,18 +77,15 @@ public final class SystemClipboardManager: ClipboardManaging {
             return .rawImageData(pngData)
         }
 
-        // 3. Check non-empty plain text
         if let rawText = pasteboard.string(forType: .string),
            !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .plainText(rawText)
         }
 
-        // 4. Fallback to empty
         return .empty
     }
 }
 
-/// Mock clipboard manager for Unit Tests without @unchecked Sendable data races.
 @MainActor
 public final class MockClipboardManager: ClipboardManaging {
     public struct CopyRecord: Sendable, Equatable {

@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import LemoninCore
 
-/// Manages the system menu bar companion icon and context menu for lemonin.
 @MainActor
 public final class MenuBarController: NSObject, NSMenuDelegate {
     public static var shared: MenuBarController?
@@ -23,7 +22,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         explicitDragMonitor ?? GlobalDragMonitor.shared
     }
 
-    /// Backward-compatible property returning the most recent conversion item.
     public var lastConversion: (sourceName: String, outputURL: URL)? {
         guard let first = historyManager.items.first else { return nil }
         return (sourceName: first.sourceName, outputURL: first.outputURL)
@@ -68,12 +66,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         rebuildMenuItems(menu)
     }
 
-    // MARK: - Menu Construction
-
     public func rebuildMenuItems(_ menu: NSMenu) {
         menu.removeAllItems()
 
-        // 1. Accessibility & Trigger Status Header
         let monitor = resolvedDragMonitor
         let permissionStatus = monitor?.permissionStatus ?? GlobalDragMonitor.checkPermissionStatus(
             activeMonitor: monitor,
@@ -104,7 +99,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        // 2. Recent Conversions Section (up to 10 items)
         let entries = ConversionHistoryActionHelper.menuEntries(
             from: historyManager,
             engine: conversionEngine,
@@ -166,7 +160,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        // 3. Convert from Clipboard Submenu
         let clipboardItem = NSMenuItem(title: "Convert from Clipboard", action: nil, keyEquivalent: "")
         let clipboardContent = clipboardConverter.inspectContent()
         let clipboardTargets = clipboardConverter.availableTargets(for: clipboardContent)
@@ -200,7 +193,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(clipboardItem)
 
-        // 4. Pipelines Submenu
         let pipelinesItem = NSMenuItem(title: "Pipelines", action: nil, keyEquivalent: "")
         let pipelinesSubmenu = NSMenu(title: "Pipelines")
         let activePipelines = preferences.pipelines.filter { $0.isEnabled }
@@ -222,12 +214,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        // 4. Open Output Folder
         let openFolderItem = NSMenuItem(title: "Open Output Folder", action: #selector(openOutputFolderAction), keyEquivalent: "")
         openFolderItem.target = self
         menu.addItem(openFolderItem)
 
-        // 5. Launch at Login Toggle
         let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLoginAction), keyEquivalent: "")
         loginItem.target = self
         loginItem.state = preferences.launchAtLogin ? .on : .off
@@ -236,14 +226,12 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        // 6. Preferences Window
         let prefsItem = NSMenuItem(title: "Preferences...", action: #selector(openPreferencesAction), keyEquivalent: ",")
         prefsItem.target = self
         menu.addItem(prefsItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        // 7. Quit
         let quitItem = NSMenuItem(title: "Quit \(AppIdentity.displayName)", action: #selector(quitAction), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -308,16 +296,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         return menuItem
     }
 
-    // MARK: - NSMenuDelegate
-
     public func menuWillOpen(_ menu: NSMenu) {
         _ = resolvedDragMonitor?.refreshPermissionAndTriggerState()
         rebuildMenuItems(menu)
     }
 
-    // MARK: - Public Actions
-
-    /// Records conversion details to display in the menu bar and recent history.
     public func recordLastConversion(
         sourceURL: URL,
         outputURL: URL,
@@ -329,7 +312,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Records multi-source or ephemeral-source conversion details to display in recent history.
     public func recordLastConversion(
         sourceURLs: [URL],
         sourceName: String? = nil,
@@ -346,8 +328,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             rebuildMenuItems(menu)
         }
     }
-
-    // MARK: - Actions
 
     @objc public func openHistoryFileAction(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
@@ -554,8 +534,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    // MARK: - Template Icon Generator
-
     public static func createLemonIcon(isTestBuild: Bool = AppIdentity.isTestBuild) -> NSImage {
         let size = NSSize(width: isTestBuild ? 26 : 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
@@ -565,18 +543,15 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             context.setStrokeColor(NSColor.black.cgColor)
             context.setFillColor(NSColor.black.cgColor)
 
-            // Lemon elliptical body
             let bodyRect = CGRect(x: 3.0, y: 3.5, width: 12.0, height: 11.0)
             context.strokeEllipse(in: bodyRect)
 
-            // Small pointed tips at lemon ends
             context.move(to: CGPoint(x: 3.0, y: 9.0))
             context.addLine(to: CGPoint(x: 1.5, y: 9.0))
             context.move(to: CGPoint(x: 15.0, y: 9.0))
             context.addLine(to: CGPoint(x: 16.5, y: 9.0))
             context.strokePath()
 
-            // Interior segment lines for lemon citrus character
             context.move(to: CGPoint(x: 9.0, y: 5.5))
             context.addLine(to: CGPoint(x: 9.0, y: 12.5))
             context.move(to: CGPoint(x: 5.5, y: 9.0))
@@ -584,7 +559,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             context.strokePath()
 
             if isTestBuild {
-                // Distinct "T" badge on the right for the isolated Lemonin Test app
                 let badgeRect = CGRect(x: 17.5, y: 4.0, width: 8.0, height: 10.0)
                 let badgePath = CGPath(roundedRect: badgeRect, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil)
                 context.setLineWidth(1.2)
@@ -592,10 +566,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                 context.strokePath()
 
                 context.setLineWidth(1.3)
-                // Horizontal top bar of "T"
                 context.move(to: CGPoint(x: 19.3, y: 11.4))
                 context.addLine(to: CGPoint(x: 23.7, y: 11.4))
-                // Vertical stem of "T"
                 context.move(to: CGPoint(x: 21.5, y: 11.4))
                 context.addLine(to: CGPoint(x: 21.5, y: 6.4))
                 context.strokePath()

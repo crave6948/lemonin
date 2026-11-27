@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 
-/// Errors that can occur during clipboard conversion operations.
 public enum ClipboardConversionError: Error, LocalizedError, Sendable, Equatable {
     case emptyClipboard
     case corruptedData
@@ -19,7 +18,6 @@ public enum ClipboardConversionError: Error, LocalizedError, Sendable, Equatable
     }
 }
 
-/// Represents the result of a clipboard conversion operation.
 public struct ConversionResult: Sendable, Equatable {
     public let sourceURLs: [URL]
     public let outputURLs: [URL]
@@ -46,7 +44,6 @@ public struct ConversionResult: Sendable, Equatable {
     }
 }
 
-/// Coordinates file and image conversion directly from the macOS clipboard.
 @MainActor
 public final class ClipboardConverter: Sendable {
     public let clipboardManager: any ClipboardManaging
@@ -74,13 +71,10 @@ public final class ClipboardConverter: Sendable {
         )
     }
 
-    /// Inspects the current clipboard content.
     public func inspectContent() -> ClipboardContent {
         clipboardManager.readContent()
     }
 
-    /// Returns the target formats available for current clipboard content,
-    /// filtered and ordered by the user's enabled slices in `AppPreferences`.
     public func availableTargets(for content: ClipboardContent? = nil) -> [TargetFormat] {
         let resolvedContent = content ?? inspectContent()
         switch resolvedContent {
@@ -147,7 +141,6 @@ public final class ClipboardConverter: Sendable {
         }
     }
 
-    /// Returns enabled text pipelines when the clipboard holds non-empty plain text.
     public func availablePipelines(for content: ClipboardContent? = nil) -> [ConversionPipeline] {
         let resolvedContent = content ?? inspectContent()
         switch resolvedContent {
@@ -159,7 +152,6 @@ public final class ClipboardConverter: Sendable {
         }
     }
 
-    /// Executes a text-capable pipeline on plain text currently in the clipboard.
     public func execute(
         pipeline: ConversionPipeline,
         destinationFolder: URL? = nil
@@ -195,13 +187,6 @@ public final class ClipboardConverter: Sendable {
         }
     }
 
-    /// Converts the current clipboard content to the requested target format.
-    ///
-    /// - Parameters:
-    ///   - target: The destination format.
-    ///   - destinationFolder: Optional destination directory. If omitted, uses preferences.customOutputFolderURL
-    ///                        (or source file directory for files, or ~/Downloads for raw images).
-    /// - Returns: A ConversionResult containing the source and converted output URLs.
     public func convert(
         to target: TargetFormat,
         destinationFolder: URL? = nil
@@ -315,7 +300,6 @@ public final class ClipboardConverter: Sendable {
                     throw ClipboardConversionError.conversionFailed(error.localizedDescription)
                 }
             } else {
-                // Multiple files
                 if target == .pdf {
                     do {
                         let outputURL = try await engine.mergeToPDF(

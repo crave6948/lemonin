@@ -1,22 +1,14 @@
 import Foundation
 
-/// Action executed when a Layer 2 sub-slice is selected or dropped upon.
 public enum SubSliceAction: Sendable, Equatable {
-    /// Standard 1:1 separate conversion for each input file.
     case separateConvert(TargetFormat)
-    /// Merges all input files into a single master PDF.
     case mergePDF
-    /// Custom conversion pipeline.
     case customPipeline(String)
-    /// Navigate to previous page in paginated sub-layer.
     case previousPage
-    /// Navigate to next page in paginated sub-layer.
     case nextPage
-    /// Extensible custom action identifier.
     case custom(identifier: String)
 }
 
-/// Represents a secondary-layer slice option (Layer 2).
 public struct SubSliceOption: Identifiable, Sendable, Equatable {
     public let id: String
     public let displayName: String
@@ -35,7 +27,6 @@ public struct SubSliceOption: Identifiable, Sendable, Equatable {
         self.action = action
     }
 
-    /// Pre-defined standard options for Stage 9 PDF multi-file conversions.
     public static let pdfSingle = SubSliceOption(
         id: "sub_pdf_single",
         displayName: "1/pdf",
@@ -50,7 +41,6 @@ public struct SubSliceOption: Identifiable, Sendable, Equatable {
         action: .mergePDF
     )
 
-    /// Pre-defined Back navigation slice for Style B (Drill-down).
     public static let backSlice = SubSliceOption(
         id: "sub_nav_back",
         displayName: "Back",
@@ -58,7 +48,6 @@ public struct SubSliceOption: Identifiable, Sendable, Equatable {
         action: .custom(identifier: "nav_back")
     )
 
-    /// Pagination Controls for Sub-layers
     public static let prevPage = SubSliceOption(
         id: "sub_nav_prev",
         displayName: "← Prev",
@@ -74,9 +63,7 @@ public struct SubSliceOption: Identifiable, Sendable, Equatable {
     )
 }
 
-/// Protocol providing sub-layer slice options for radial items with pagination support.
 public protocol SliceSubOptionsProvider: Sendable {
-    /// Returns secondary sub-options for a given slice item, dragged URLs, and current pagination page.
     func subOptions(
         for item: LemonSliceItem,
         sourceURLs: [URL],
@@ -86,13 +73,11 @@ public protocol SliceSubOptionsProvider: Sendable {
 }
 
 extension SliceSubOptionsProvider {
-    /// Backward-compatible convenience accessor returning first page with default page size 4.
     public func subOptions(for item: LemonSliceItem, sourceURLs: [URL]) -> [SubSliceOption] {
         return subOptions(for: item, sourceURLs: sourceURLs, pageIndex: 0, pageSize: 4).options
     }
 }
 
-/// Default implementation providing Stage 9 sub-options and paginated pipeline options.
 public struct DefaultSliceSubOptionsProvider: SliceSubOptionsProvider {
     public let pipelines: [ConversionPipeline]
 
@@ -129,12 +114,10 @@ public struct DefaultSliceSubOptionsProvider: SliceSubOptionsProvider {
 
             var result: [SubSliceOption] = []
 
-            // Add previous page button if not on first page
             if safePage > 0 {
                 result.append(.prevPage)
             }
 
-            // Add pipeline items for the current page
             for p in pagePipelines {
                 result.append(SubSliceOption(
                     id: "sub_pipe_\(p.id)",
@@ -144,7 +127,6 @@ public struct DefaultSliceSubOptionsProvider: SliceSubOptionsProvider {
                 ))
             }
 
-            // Add next page button if not on last page
             if safePage < totalPages - 1 {
                 result.append(.nextPage)
             }

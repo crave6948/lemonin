@@ -1,7 +1,6 @@
 import Foundation
 import CoreGraphics
 
-/// Mathematical geometry calculator for polar coordinates, angles, and layout in the lemon radial menu.
 public struct RadialMenuGeometry: Sendable {
     public static let defaultLayer1OuterRadius: Double = 110.0
     public static let defaultConcentricInnerRadius: Double = 116.0
@@ -25,8 +24,6 @@ public struct RadialMenuGeometry: Sendable {
         self.selectionPadding = selectionPadding
     }
 
-    /// Calculates the start, end, and middle angles (in degrees) for a slice at `index`.
-    /// Slice 0 begins at 12 o'clock (-90 degrees) and progresses clockwise.
     public func sliceAngles(index: Int, totalCount: Int) -> (startDegrees: Double, endDegrees: Double, midDegrees: Double) {
         guard totalCount > 0 else {
             return (-90.0, -90.0, -90.0)
@@ -44,8 +41,6 @@ public struct RadialMenuGeometry: Sendable {
         return (startDegrees: start, endDegrees: end, midDegrees: mid)
     }
 
-    /// Identifies the slice index containing `point` relative to `center`.
-    /// Returns `nil` if the cursor is within the center hub or beyond the outer radius tolerance.
     public func hoveredSliceIndex(at point: CGPoint, center: CGPoint, sliceCount: Int) -> Int? {
         guard sliceCount > 0 else { return nil }
 
@@ -53,16 +48,13 @@ public struct RadialMenuGeometry: Sendable {
         let dy = Double(point.y - center.y)
         let distance = hypot(dx, dy)
 
-        // Inside center hub or outside outer bound + tolerance
         if distance < innerRadius || distance > (outerRadius + selectionPadding) {
             return nil
         }
 
-        // Angle in radians: 0 = +x (3 o'clock), pi/2 = +y (6 o'clock in screen coords)
         let angleRad = atan2(dy, dx)
         let deg = angleRad * 180.0 / .pi
 
-        // Normalize so that 12 o'clock (-90 deg) is 0.0 deg clockwise
         var normalizedDeg = deg + 90.0
         while normalizedDeg < 0.0 {
             normalizedDeg += 360.0
@@ -76,7 +68,6 @@ public struct RadialMenuGeometry: Sendable {
         return min(sliceCount - 1, max(0, index))
     }
 
-    /// Calculates the center point `(x, y)` for positioning label text in slice `index`.
     public func labelPosition(index: Int, totalCount: Int, center: CGPoint) -> CGPoint {
         let angles = sliceAngles(index: index, totalCount: totalCount)
         let midRad = angles.midDegrees * .pi / 180.0
@@ -87,7 +78,6 @@ public struct RadialMenuGeometry: Sendable {
         return CGPoint(x: x, y: y)
     }
 
-    /// Calculates the directional offset when a slice is expanded upon hover.
     public func hoverOffset(index: Int, totalCount: Int, distance: Double = 6.0) -> CGSize {
         let angles = sliceAngles(index: index, totalCount: totalCount)
         let midRad = angles.midDegrees * .pi / 180.0
@@ -97,10 +87,6 @@ public struct RadialMenuGeometry: Sendable {
         return CGSize(width: dx, height: dy)
     }
 
-    // MARK: - Multi-Layer Geometry (Concentric Ring Style A)
-
-    /// Calculates start, end, and middle angles for a sub-slice in Concentric Style A.
-    /// Divides the angular span of the parent slice into `subTotalCount` equal segments.
     public func concentricSubSliceAngles(
         parentIndex: Int,
         parentTotalCount: Int,
@@ -114,7 +100,7 @@ public struct RadialMenuGeometry: Sendable {
         let parentAngles = sliceAngles(index: parentIndex, totalCount: parentTotalCount)
         let parentSpan = parentAngles.endDegrees - parentAngles.startDegrees
         let subSpan = parentSpan / Double(subTotalCount)
-        let subGap = 2.0 // small gap between sub-slices
+        let subGap = 2.0
 
         let subBaseStart = parentAngles.startDegrees + (Double(subIndex) * subSpan)
         let subStart = subBaseStart + (subGap / 2.0)
@@ -124,8 +110,6 @@ public struct RadialMenuGeometry: Sendable {
         return (startDegrees: subStart, endDegrees: subEnd, midDegrees: subMid)
     }
 
-    /// Hit-tests a point specifically for the concentric outer ring without angular dead-zones.
-    /// Returns the sub-slice index if the point lies within the outer radial ring and the parent slice's angular sector.
     public func hoveredConcentricSubSliceIndex(
         at point: CGPoint,
         center: CGPoint,
@@ -142,7 +126,6 @@ public struct RadialMenuGeometry: Sendable {
         let dy = Double(point.y - center.y)
         let distance = hypot(dx, dy)
 
-        // Must be in outer radial band
         if distance < outerInnerRadius || distance > (outerOuterRadius + selectionPadding) {
             return nil
         }
@@ -150,7 +133,6 @@ public struct RadialMenuGeometry: Sendable {
         let angleRad = atan2(dy, dx)
         let deg = angleRad * 180.0 / .pi
 
-        // Normalize so that 12 o'clock (-90 deg) is 0.0 deg clockwise
         var normalizedDeg = deg + 90.0
         while normalizedDeg < 0.0 { normalizedDeg += 360.0 }
         while normalizedDeg >= 360.0 { normalizedDeg -= 360.0 }
@@ -159,7 +141,6 @@ public struct RadialMenuGeometry: Sendable {
         let pStart = Double(parentIndex) * parentSpan
         let pEnd = Double(parentIndex + 1) * parentSpan
 
-        // Check if normalizedDeg falls within parent angular bounds
         guard normalizedDeg >= pStart && normalizedDeg < pEnd else {
             return nil
         }
@@ -170,7 +151,6 @@ public struct RadialMenuGeometry: Sendable {
         return min(subTotalCount - 1, max(0, index))
     }
 
-    /// Calculates center position for label in concentric outer sub-slice.
     public func concentricSubLabelPosition(
         parentIndex: Int,
         parentTotalCount: Int,

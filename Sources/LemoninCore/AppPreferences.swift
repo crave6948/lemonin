@@ -2,7 +2,6 @@ import Foundation
 import Combine
 import ServiceManagement
 
-/// Central preferences manager for lemonin, persisting settings in UserDefaults and file-based pipelines in Application Support.
 public final class AppPreferences: ObservableObject, @unchecked Sendable {
     public static let shared = AppPreferences()
 
@@ -23,7 +22,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         public static let triggerKeybindConfig = "lemonin.preferences.triggerKeybindConfig"
     }
 
-    /// Initializes with custom UserDefaults suite and optional storage directories, ideal for unit tests and sandboxing.
     public init(
         defaults: UserDefaults = .standard,
         pipelinesDirectoryURL: URL? = nil,
@@ -39,9 +37,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         self.loadPipelinesFromDisk()
     }
 
-    // MARK: - General Preferences
-
-    /// Controls audio feedback during radial hover and drop conversions. Defaults to `true`.
     public var isSoundEffectsEnabled: Bool {
         get {
             if defaults.object(forKey: Key.soundEffectsEnabled) == nil {
@@ -55,13 +50,9 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Controls whether converted files are saved in the same directory as the source file.
-    /// Defaults to `true` for new users.
-    /// For legacy users with an existing `customOutputFolderPath`, defaults to `false`.
     public var saveInSameFolderAsSource: Bool {
         get {
             if defaults.object(forKey: Key.saveInSameFolderAsSource) == nil {
-                // Backward compatibility: If a legacy customOutputFolderPath was explicitly set, default to false.
                 return customOutputFolderPath == nil
             }
             return defaults.bool(forKey: Key.saveInSameFolderAsSource)
@@ -72,13 +63,11 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// User's default Downloads directory URL, guaranteed to return a valid directory URL.
     public static var defaultDownloadsURL: URL {
         FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory().appending("/Downloads"))
     }
 
-    /// Custom output directory path string.
     public var customOutputFolderPath: String? {
         get {
             defaults.string(forKey: Key.customOutputFolderPath)
@@ -97,8 +86,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// The resolved URL of the custom output directory if configured and existing on disk,
-    /// otherwise falls back to `defaultDownloadsURL`.
     public var configuredOutputFolderURL: URL {
         if let path = customOutputFolderPath, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let url = URL(fileURLWithPath: path, isDirectory: true)
@@ -110,9 +97,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         return Self.defaultDownloadsURL
     }
 
-    /// The active destination directory for file drop conversions.
-    /// - Returns `nil` when `saveInSameFolderAsSource == true` to instruct engines to save next to source.
-    /// - Returns `configuredOutputFolderURL` when `saveInSameFolderAsSource == false`.
     public var customOutputFolderURL: URL? {
         get {
             guard !saveInSameFolderAsSource else { return nil }
@@ -124,9 +108,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Resolves the effective destination directory for an output file or for opening in Finder.
-    /// - If `saveInSameFolderAsSource == true` and `sourceURL` is valid with an existing parent directory, returns the source parent directory.
-    /// - Otherwise (when unchecked, or `sourceURL` is nil/nonexistent), returns `configuredOutputFolderURL`.
     public func resolveDestinationFolder(for sourceURL: URL? = nil) -> URL {
         if saveInSameFolderAsSource, let sourceURL = sourceURL {
             let parentDir = sourceURL.deletingLastPathComponent()
@@ -138,7 +119,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         return configuredOutputFolderURL
     }
 
-    /// Interaction style for multi-layer slices (concentric vs drillDown). Defaults to `.concentric`.
     public var radialMenuStyle: RadialMenuStyle {
         get {
             guard let raw = defaults.string(forKey: Key.radialMenuStyle),
@@ -153,8 +133,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Active trigger keybind configuration (either default Shift or a custom 1–4 key combo).
-    /// Defaults to `.defaultShift` and falls back cleanly if persisted data is corrupted.
     public var triggerKeybindConfig: TriggerKeybindConfig {
         get {
             guard let data = defaults.data(forKey: Key.triggerKeybindConfig),
@@ -164,7 +142,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
             return decoded
         }
         set {
-            // Re-initialize to enforce invariants (custom mode requires a valid customCombo).
             let normalized = TriggerKeybindConfig(
                 mode: newValue.mode,
                 customCombo: newValue.customCombo,
@@ -177,7 +154,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Controls whether lemonin launches automatically at system login.
     public var launchAtLogin: Bool {
         get {
             if #available(macOS 13.0, *) {
@@ -205,12 +181,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    // MARK: - Allowed Source Applications
-
-    /// Normalizes and deduplicates source application bundle identifiers:
-    /// - Trims whitespace/newlines and discards empty entries
-    /// - Always pins `com.apple.finder` at index 0
-    /// - Deduplicates case-insensitively while preserving insertion order and original trimmed casing of user-added IDs
     public static func normalizeAllowedSourceBundleIDs(_ bundleIDs: [String]) -> [String] {
         var result: [String] = [DragSessionStateMachine.finderBundleIdentifier]
         var seenLowercased: Set<String> = [DragSessionStateMachine.finderBundleIdentifier.lowercased()]
@@ -226,8 +196,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         return result
     }
 
-    /// Ordered list of allowed source application bundle identifiers.
-    /// Always guarantees `com.apple.finder` is pinned first.
     public var allowedSourceBundleIDs: [String] {
         get {
             guard let stored = defaults.stringArray(forKey: Key.allowedSourceBundleIDs) else {
@@ -242,13 +210,10 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Set representation of `allowedSourceBundleIDs` for `DragSessionStateMachine` checks.
     public var allowedSourceBundleIdentifierSet: Set<String> {
         Set(allowedSourceBundleIDs)
     }
 
-    /// Adds a bundle identifier to the allowlist if non-empty and not already present (case-insensitive).
-    /// - Returns: `true` if newly added, `false` if empty or already present (including Finder).
     @discardableResult
     public func addAllowedSourceApplication(bundleIdentifier: String) -> Bool {
         let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -264,8 +229,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         return true
     }
 
-    /// Removes a bundle identifier from the allowlist.
-    /// Attempting to remove `com.apple.finder` (any casing) is a guaranteed no-op returning `false`.
     @discardableResult
     public func removeAllowedSourceApplication(bundleIdentifier: String) -> Bool {
         let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -286,9 +249,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         return true
     }
 
-    // MARK: - Slice Preferences
-
-    /// Returns the configured lemon slice target formats for a given source category.
     public func enabledSlices(for category: SourceCategory) -> [TargetFormat] {
         let key = sliceKey(for: category)
         guard let rawValues = defaults.stringArray(forKey: key) else {
@@ -298,8 +258,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         return formats.isEmpty ? category.defaultTargetFormats : formats
     }
 
-    /// Updates the configured lemon slices for a given source category.
-    /// Enforces deduplication, a minimum of 1 slice, and a maximum of 8 slices.
     public func setEnabledSlices(_ formats: [TargetFormat], for category: SourceCategory) {
         var unique: [TargetFormat] = []
         for fmt in formats {
@@ -308,7 +266,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
             }
         }
 
-        // Must have at least 1 slice and at most 8 slices
         guard !unique.isEmpty else { return }
         let capped = Array(unique.prefix(8))
         let rawValues = capped.map { $0.rawValue }
@@ -317,15 +274,12 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         defaults.set(rawValues, forKey: sliceKey(for: category))
     }
 
-    // MARK: - Pipeline Preferences & Storage Engine
-
     private var cleanJSONEncoder: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return encoder
     }
 
-    /// Resolves and sanitizes a pipeline file URL, strictly preventing directory traversal.
     public func fileURL(for pipelineID: String) -> URL? {
         let sanitized = pipelineID.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
         guard !sanitized.isEmpty else { return nil }
@@ -341,7 +295,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         return candidateURL
     }
 
-    /// Rescans and reloads all pipeline JSON files from pipelinesDirectoryURL into memory.
     public func reloadPipelinesFromDisk() {
         loadPipelinesFromDisk()
     }
@@ -404,7 +357,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         self.pipelines = ConversionPipeline.defaultPresets
     }
 
-    /// Adds a new custom pipeline and writes it to disk.
     public func addPipeline(_ pipeline: ConversionPipeline) {
         guard let destURL = fileURL(for: pipeline.id) else { return }
         do {
@@ -422,7 +374,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Updates an existing custom pipeline with matching ID and updates its file on disk.
     public func updatePipeline(_ pipeline: ConversionPipeline) {
         guard let destURL = fileURL(for: pipeline.id) else { return }
         do {
@@ -440,7 +391,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Deletes a custom pipeline by ID, removing its file from disk.
     public func deletePipeline(id: String) {
         if let file = fileURL(for: id), FileManager.default.fileExists(atPath: file.path) {
             try? FileManager.default.removeItem(at: file)
@@ -449,7 +399,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         pipelines.removeAll { $0.id == id }
     }
 
-    /// Resets pipelines to default presets on disk after creating an automatic backup.
     public func resetPipelines() {
         _ = try? createBackup(reason: "pre-reset-pipelines")
         if FileManager.default.fileExists(atPath: pipelinesDirectoryURL.path) {
@@ -462,14 +411,10 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         seedDefaultPresets()
     }
 
-    /// Returns all enabled pipelines that support the specified source category.
     public func enabledPipelines(for category: SourceCategory) -> [ConversionPipeline] {
         return pipelines.filter { $0.isEnabled && $0.supportedSources.contains(category) }
     }
 
-    // MARK: - Backup Engine
-
-    /// Creates a full timestamped backup of all pipeline presets and app settings.
     @discardableResult
     public func createBackup(reason: String = "manual") throws -> URL {
         let formatter = DateFormatter()
@@ -489,7 +434,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         let pipelinesFolder = backupFolder.appendingPathComponent("pipelines", isDirectory: true)
         try FileManager.default.createDirectory(at: pipelinesFolder, withIntermediateDirectories: true)
 
-        // 1. Copy all current pipeline JSON files
         if FileManager.default.fileExists(atPath: pipelinesDirectoryURL.path) {
             let items = try FileManager.default.contentsOfDirectory(at: pipelinesDirectoryURL, includingPropertiesForKeys: nil)
             for item in items where item.pathExtension.lowercased() == "json" {
@@ -498,7 +442,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
             }
         }
 
-        // 2. Snapshot general app preferences
         var slicesMap: [String: [TargetFormat]] = [:]
         for cat in SourceCategory.allCases {
             slicesMap[cat.rawValue] = enabledSlices(for: cat)
@@ -520,14 +463,13 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         return backupFolder
     }
 
-    /// Resets all preferences back to default values after taking a full backup.
     public func resetToDefaults(historyManager: ConversionHistoryManager? = nil) {
         _ = try? createBackup(reason: "pre-reset-defaults")
         objectWillChange.send()
         defaults.removeObject(forKey: Key.soundEffectsEnabled)
         defaults.removeObject(forKey: Key.customOutputFolderPath)
         defaults.removeObject(forKey: Key.saveInSameFolderAsSource)
-        defaults.removeObject(forKey: "lemonin.preferences.outputDestinationMode") // Clean up legacy key
+        defaults.removeObject(forKey: "lemonin.preferences.outputDestinationMode")
         defaults.removeObject(forKey: Key.radialMenuStyle)
         defaults.removeObject(forKey: Key.recentConversions)
         defaults.removeObject(forKey: Key.allowedSourceBundleIDs)
@@ -558,7 +500,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
             }
         }
 
-        // Reset file-based pipelines to defaults
         if FileManager.default.fileExists(atPath: pipelinesDirectoryURL.path) {
             if let items = try? FileManager.default.contentsOfDirectory(at: pipelinesDirectoryURL, includingPropertiesForKeys: nil) {
                 for item in items where item.pathExtension.lowercased() == "json" {
@@ -574,7 +515,6 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
     }
 }
 
-/// Snapshot of user preferences for backup and restore.
 public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
     public var isSoundEffectsEnabled: Bool
     public var customOutputFolderPath: String?
@@ -608,7 +548,6 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         self.backupReason = backupReason
     }
 
-    // Custom Decodable to support older backups containing outputDestinationMode
     private enum CodingKeys: String, CodingKey {
         case isSoundEffectsEnabled
         case customOutputFolderPath

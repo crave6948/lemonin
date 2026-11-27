@@ -2,7 +2,6 @@ import Foundation
 import CoreGraphics
 import SwiftUI
 
-/// Observable view model managing hover, triple dwell timers, pagination, and multi-layer navigation for the lemon radial menu.
 @MainActor
 public final class LemonRadialViewModel: ObservableObject, Sendable {
     @Published public var hoveredIndex: Int? = nil
@@ -10,17 +9,14 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     @Published public var hoveredSubIndex: Int? = nil
     @Published public var radialStyle: RadialMenuStyle = .concentric
 
-    // MARK: - 1. Main Layer Dwell Timer (1.0s)
     private var dwellTask: Task<Void, Never>? = nil
     private var currentDwellIndex: Int? = nil
     public let dwellDuration: TimeInterval
 
-    // MARK: - 2. Back Slice Dwell Timer (0.5s) with Initial Overlap Guard
     private var backDwellTask: Task<Void, Never>? = nil
     public var backDwellDuration: TimeInterval = 0.5
-    public private(set) var backDwellArmed: Bool = false // Disarmed initially to guard against overlap!
+    public private(set) var backDwellArmed: Bool = false
 
-    // MARK: - 3. Pagination Dwell Timer (0.5s) with Anti-Repeat Debounce
     private var paginationDwellTask: Task<Void, Never>? = nil
     public var paginationDwellDuration: TimeInterval = 0.5
     public private(set) var paginationDwellArmed: Bool = true
@@ -45,7 +41,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         self.subOptionsProvider = subOptionsProvider
     }
 
-    /// Handles cursor movement updates across main and sub-layers.
     public func updateCursor(
         at location: CGPoint,
         center: CGPoint,
@@ -92,8 +87,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         }
     }
 
-    // MARK: - Legacy Hover Support (Backward Compatibility)
-
     public func updateHover(at location: CGPoint, center: CGPoint, geometry: RadialMenuGeometry, sliceCount: Int) {
         let newIndex = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: sliceCount)
         if newIndex != hoveredIndex {
@@ -107,8 +100,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     public func clearHover() {
         resetState()
     }
-
-    // MARK: - Main Layer Hover & Dwell Timer (1.0s)
 
     private func handleMainLayerHover(
         at location: CGPoint,
@@ -126,13 +117,11 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             }
         }
 
-        // Dwell Timer management
         if let idx = newIndex, idx < items.count {
             let item = items[idx]
             let (options, totalPages) = subOptionsProvider.subOptions(for: item, sourceURLs: sourceURLs, pageIndex: 0, pageSize: 4)
 
             if !options.isEmpty {
-                // If cursor shifted to a different slice with sub-options, restart timer
                 if currentDwellIndex != idx {
                     cancelDwell()
                     currentDwellIndex = idx
@@ -143,7 +132,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                             try await Task.sleep(nanoseconds: durationNanos)
                             guard !Task.isCancelled else { return }
 
-                            // Dwell triggered!
                             SoundFeedback.shared.playHoverSound()
                             self.activateSubLayer(
                                 parentIndex: idx,
@@ -153,7 +141,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                                 totalPages: totalPages
                             )
                         } catch {
-                            // Cancelled
                         }
                     }
                 }
@@ -164,8 +151,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             cancelDwell()
         }
     }
-
-    // MARK: - Concentric Hover (Style A) with Pagination Dwell
 
     private func handleConcentricHover(
         at location: CGPoint,
@@ -183,7 +168,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         let dy = Double(location.y - center.y)
         let distance = hypot(dx, dy)
 
-        // 1. Point in outer concentric ring?
         if let subIdx = geometry.hoveredConcentricSubSliceIndex(
             at: location,
             center: center,
@@ -196,7 +180,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                 SoundFeedback.shared.playHoverSound()
             }
 
-            // Check for Pagination Dwell on Outer Ring
             let action = subOptions[subIdx].action
             handlePaginationDwell(
                 action: action,
@@ -207,31 +190,24 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             return
         }
 
-        // Exited outer ring
         cancelPaginationDwell()
         paginationDwellArmed = true
 
-        // 2. Point in inner ring?
         let innerIdx = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: parentTotalCount)
         if innerIdx == parentIndex {
-            // Still in parent slice, keep outer ring open
             hoveredSubIndex = nil
         } else if innerIdx != nil {
-            // Moved to a different inner slice: exit sub-layer and switch focus
             navigationLevel = .main
             hoveredSubIndex = nil
             cancelDwell()
             handleMainLayerHover(at: location, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
         } else if distance > (RadialMenuGeometry.defaultConcentricOuterRadius + 24.0) {
-            // Far outside: dismiss outer ring
             navigationLevel = .main
             hoveredIndex = nil
             hoveredSubIndex = nil
             cancelDwell()
         }
     }
-
-    // MARK: - Drill-Down Hover (Style B) with Back & Pagination Dwell
 
     private func handleDrillDownHover(
         at location: CGPoint,
@@ -244,7 +220,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         totalPages: Int,
         sourceURLs: [URL]
     ) {
-        // Drill-down has subOptions + 1 dedicated "Back" slice at the end
         let totalCount = subOptions.count + 1
         let backSliceIndex = subOptions.count
         let sliceIdx = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: totalCount)
@@ -256,13 +231,10 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             }
         }
 
-        // --- Back Slice Handling with Initial Overlap Guard ---
         if sliceIdx == backSliceIndex {
-            // Cancel any pagination dwell
             cancelPaginationDwell()
             paginationDwellArmed = true
 
-            // Only start back dwell if ARMED (not initially overlapping from layer 1)
             if backDwellArmed {
                 if backDwellTask == nil {
                     backDwellTask = Task { @MainActor [weak self] in
@@ -272,22 +244,18 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                             try await Task.sleep(nanoseconds: durationNanos)
                             guard !Task.isCancelled else { return }
 
-                            // 0.5s elapsed on Back Slice -> Return to Main Wheel!
                             self.navigateBackToMain()
                         } catch {
-                            // Cancelled
                         }
                     }
                 }
             }
             return
         } else {
-            // Cursor is NOT on Back slice -> Cancel timer and RE-ARM!
             cancelBackDwell()
             backDwellArmed = true
         }
 
-        // --- Sub-slice Actions & Pagination Dwell Handling ---
         if let idx = sliceIdx, idx < subOptions.count {
             let action = subOptions[idx].action
             handlePaginationDwell(
@@ -297,13 +265,10 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                 sourceURLs: sourceURLs
             )
         } else {
-            // Cursor is in Center Hub or Outside -> Cancel pagination timer and re-arm
             cancelPaginationDwell()
             paginationDwellArmed = true
         }
     }
-
-    // MARK: - Common Pagination Dwell Logic with Anti-Repeat Debounce
 
     private func handlePaginationDwell(
         action: SubSliceAction,
@@ -317,7 +282,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             return
         }
 
-        // If action changed between prev and next, restart timer
         if activePaginationAction != action {
             cancelPaginationDwell()
             paginationDwellArmed = true
@@ -336,19 +300,14 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                     try await Task.sleep(nanoseconds: durationNanos)
                     guard !Task.isCancelled else { return }
 
-                    // Dwell 0.5s complete -> Change Page!
                     self.changePage(delta: delta, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: sourceURLs)
-                    // Anti-repeat debounce: disarm until cursor leaves slice
                     self.paginationDwellArmed = false
                     self.paginationDwellTask = nil
                 } catch {
-                    // Cancelled
                 }
             }
         }
     }
-
-    // MARK: - Pagination Actions
 
     public func changePage(delta: Int, parentIndex: Int, parentItem: LemonSliceItem, sourceURLs: [URL]) {
         guard case .subLayer(_, _, _, let currentPage, let totalPages) = navigationLevel else { return }
@@ -374,8 +333,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         SoundFeedback.shared.playHoverSound()
     }
 
-    // MARK: - Layer State Transitions
-
     public func activateSubLayer(
         parentIndex: Int,
         parentItem: LemonSliceItem,
@@ -391,7 +348,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             totalPages: totalPages
         )
         self.hoveredSubIndex = nil
-        // Initial Overlap Guard: Disarm Back Dwell until cursor moves away
         self.backDwellArmed = false
         self.paginationDwellArmed = true
         cancelBackDwell()
@@ -399,7 +355,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         self.onDwellTriggered?(parentIndex)
     }
 
-    /// Convenience overload maintaining backward compatibility
     public func activateSubLayer(
         parentIndex: Int,
         parentItem: LemonSliceItem,
