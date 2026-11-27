@@ -44,14 +44,23 @@ public final class GlobalDragMonitor: ObservableObject {
     public private(set) var eventTapFailed: Bool = false
     public private(set) var lastEventTapError: String?
 
+    package enum OverlayDismissReason: Equatable, Sendable {
+        case dropConfirmed(label: String)
+        case explicitCancel
+        case quietTriggerRelease
+        case systemImmediate
+    }
+
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var accessibilityNotificationObserver: NSObjectProtocol?
     private var appDidBecomeActiveObserver: NSObjectProtocol?
     private var pendingPermissionRefreshTask: Task<Void, Never>?
+    private var pendingMouseUpGraceTask: Task<Void, Never>?
     private let accessibilityNotificationName: Notification.Name
     private let accessibilityRefreshDelayNanoseconds: UInt64
+    private let dropResolutionGraceNanoseconds: UInt64
     private var eventTap: CFMachPort?
     private var eventTapRunLoopSource: CFRunLoopSource?
     private var preferencesCancellable: AnyCancellable?
@@ -83,7 +92,8 @@ public final class GlobalDragMonitor: ObservableObject {
         workspaceManager: (any WorkspaceManaging)? = nil,
         permissionProvider: (any PermissionProviding)? = nil,
         accessibilityNotificationName: Notification.Name = GlobalDragMonitor.accessibilityChangedNotificationName,
-        accessibilityRefreshDelayNanoseconds: UInt64 = 350_000_000
+        accessibilityRefreshDelayNanoseconds: UInt64 = 350_000_000,
+        dropResolutionGraceNanoseconds: UInt64 = 80_000_000
     ) {
         self.init(
             overlayPanel: FloatingOverlayPanel(),
@@ -92,7 +102,8 @@ public final class GlobalDragMonitor: ObservableObject {
             workspaceManager: workspaceManager,
             permissionProvider: permissionProvider,
             accessibilityNotificationName: accessibilityNotificationName,
-            accessibilityRefreshDelayNanoseconds: accessibilityRefreshDelayNanoseconds
+            accessibilityRefreshDelayNanoseconds: accessibilityRefreshDelayNanoseconds,
+            dropResolutionGraceNanoseconds: dropResolutionGraceNanoseconds
         )
     }
 
@@ -103,7 +114,8 @@ public final class GlobalDragMonitor: ObservableObject {
         workspaceManager: (any WorkspaceManaging)? = nil,
         permissionProvider: (any PermissionProviding)? = nil,
         accessibilityNotificationName: Notification.Name = GlobalDragMonitor.accessibilityChangedNotificationName,
-        accessibilityRefreshDelayNanoseconds: UInt64 = 350_000_000
+        accessibilityRefreshDelayNanoseconds: UInt64 = 350_000_000,
+        dropResolutionGraceNanoseconds: UInt64 = 80_000_000
     ) {
         let resolvedPermissionProvider = permissionProvider ?? SystemPermissionProvider.shared
         self.overlayPanel = overlayPanel
@@ -113,6 +125,7 @@ public final class GlobalDragMonitor: ObservableObject {
         self.permissionProvider = resolvedPermissionProvider
         self.accessibilityNotificationName = accessibilityNotificationName
         self.accessibilityRefreshDelayNanoseconds = accessibilityRefreshDelayNanoseconds
+        self.dropResolutionGraceNanoseconds = dropResolutionGraceNanoseconds
         self.dragTargetView = DragTargetView()
         self.cachedTriggerConfig = preferences.triggerKeybindConfig
         self.permissionStatus = TriggerPermissionStatus(
@@ -194,8 +207,18 @@ public final class GlobalDragMonitor: ObservableObject {
         _ = refreshPermissionAndTriggerState()
     }
 
+    public var isAwaitingDropResolution: Bool {
+        pendingMouseUpGraceTask != nil
+    }
+
+    private func cancelPendingMouseUpGraceTask() {
+        pendingMouseUpGraceTask?.cancel()
+        pendingMouseUpGraceTask = nil
+    }
+
     public func stop() {
         isStarted = false
+        cancelPendingMouseUpGraceTask()
         pendingPermissionRefreshTask?.cancel()
         pendingPermissionRefreshTask = nil
 
@@ -229,7 +252,9 @@ public final class GlobalDragMonitor: ObservableObject {
 
         teardownMouseMonitors()
         if overlayPanel.isVisible {
-            dismissOverlay(endingSession: true, animated: false)
+            dismissOverlay(reason: .systemImmediate, endingSession: true, animated: false)
+        } else {
+            dragTargetView.hostView.viewModel.resetState()
         }
         cachedPayload = nil
         dragSourceApplication = nil
@@ -330,8 +355,9 @@ public final class GlobalDragMonitor: ObservableObject {
         }
 
         if stateMachine.isOverlayActive || stateMachine.isDragging || overlayPanel.isVisible {
+            cancelPendingMouseUpGraceTask()
             stateMachine.cancel()
-            dismissOverlay(endingSession: true, animated: false)
+            dismissOverlay(reason: .systemImmediate, endingSession: true, animated: false)
         }
 
         cachedPayload = nil
@@ -369,13 +395,14 @@ public final class GlobalDragMonitor: ObservableObject {
     }
 
     private func resetInputAndSessionStateForSystemBoundary(resyncTap: Bool = false) {
+        cancelPendingMouseUpGraceTask()
         triggerMatcher.reset()
         suppressedKeyCodes.removeAll()
         isTriggerCurrentlyActive = false
 
-        if stateMachine.isOverlayActive || stateMachine.isDragging {
+        if stateMachine.isOverlayActive || stateMachine.isDragging || overlayPanel.isVisible {
             stateMachine.cancel()
-            dismissOverlay(endingSession: true)
+            dismissOverlay(reason: .systemImmediate, endingSession: true, animated: false)
         }
 
         if keybindRecordingHandler != nil || keybindRecordingInterruptedHandler != nil {
@@ -431,8 +458,9 @@ public final class GlobalDragMonitor: ObservableObject {
             return false
         }
 
+        cancelPendingMouseUpGraceTask()
         stateMachine.cancel()
-        dismissOverlay()
+        dismissOverlay(reason: .systemImmediate, endingSession: true, animated: false)
         triggerMatcher.reset()
         suppressedKeyCodes.removeAll()
         isTriggerCurrentlyActive = false
@@ -674,9 +702,12 @@ public final class GlobalDragMonitor: ObservableObject {
                 isTriggerCurrentlyActive = false
                 if stateMachine.isOverlayActive {
                     DispatchQueue.main.async { [weak self] in
-                        guard let self, !self.isTriggerCurrentlyActive, self.stateMachine.isOverlayActive else { return }
+                        guard let self,
+                              !self.isTriggerCurrentlyActive,
+                              !self.isAwaitingDropResolution,
+                              self.stateMachine.isOverlayActive else { return }
                         self.stateMachine.handleTriggerDeactivated()
-                        self.dismissOverlay(endingSession: false)
+                        self.dismissOverlay(reason: .quietTriggerRelease, endingSession: false)
                     }
                 }
             }
@@ -815,8 +846,9 @@ public final class GlobalDragMonitor: ObservableObject {
     }
 
     private func handleMouseDown(_ event: NSEvent) {
+        cancelPendingMouseUpGraceTask()
         stateMachine.cancel()
-        dismissOverlay(endingSession: true)
+        dismissOverlay(reason: .systemImmediate, endingSession: true, animated: false)
 
         // Prune stale non-modifier keys whose keyUp was missed (e.g. during macOS Secure Input or sleep/wake).
         // Modifier keys are excluded by `pruneReleasedKeys` because macOS HID keyState reports false for right modifiers.
@@ -884,16 +916,19 @@ public final class GlobalDragMonitor: ObservableObject {
                     stateMachine.handleDragStarted(payload: payload, isTriggerActive: true, mouseLocation: clampedCenter)
                 }
             }
-        } else if stateMachine.isOverlayActive {
+        } else if stateMachine.isOverlayActive, !isAwaitingDropResolution {
             if deferUI {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.isTriggerCurrentlyActive, self.stateMachine.isOverlayActive else { return }
+                    guard let self,
+                          !self.isTriggerCurrentlyActive,
+                          !self.isAwaitingDropResolution,
+                          self.stateMachine.isOverlayActive else { return }
                     self.stateMachine.handleTriggerDeactivated()
-                    self.dismissOverlay(endingSession: false)
+                    self.dismissOverlay(reason: .quietTriggerRelease, endingSession: false)
                 }
             } else {
                 stateMachine.handleTriggerDeactivated()
-                dismissOverlay(endingSession: false)
+                dismissOverlay(reason: .quietTriggerRelease, endingSession: false)
             }
         }
     }
@@ -911,7 +946,7 @@ public final class GlobalDragMonitor: ObservableObject {
         guard let payload = inspectDraggedPayload() else {
             if stateMachine.isOverlayActive {
                 stateMachine.cancel()
-                dismissOverlay()
+                dismissOverlay(reason: .explicitCancel)
             } else if stateMachine.isDragging {
                 stateMachine.cancel()
             }
@@ -930,7 +965,7 @@ public final class GlobalDragMonitor: ObservableObject {
         } else {
             if stateMachine.isOverlayActive {
                 stateMachine.handleTriggerDeactivated()
-                dismissOverlay(endingSession: false)
+                dismissOverlay(reason: .quietTriggerRelease, endingSession: false)
             } else {
                 stateMachine.handleDragStarted(payload: payload, isTriggerActive: false, mouseLocation: mouseLoc)
             }
@@ -938,8 +973,50 @@ public final class GlobalDragMonitor: ObservableObject {
     }
 
     private func handleMouseUp(_ event: NSEvent) {
-        stateMachine.cancel()
-        dismissOverlay()
+        performMouseUpHandling()
+    }
+
+    package func performMouseUpHandling() {
+        let vm = dragTargetView.hostView.viewModel
+        guard overlayPanel.isVisible, !vm.visualPhase.isExiting else {
+            cancelPendingMouseUpGraceTask()
+            stateMachine.cancel()
+            if !overlayPanel.isVisible {
+                syncDragSessionBaseline()
+            }
+            return
+        }
+
+        let hasHoveredDropCandidate: Bool
+        switch vm.navigationLevel {
+        case .main:
+            hasHoveredDropCandidate = (vm.hoveredIndex != nil)
+        case .subLayer:
+            hasHoveredDropCandidate = (vm.hoveredSubIndex != nil) || (vm.radialStyle == .concentric && vm.hoveredIndex != nil)
+        }
+
+        if hasHoveredDropCandidate {
+            // Freeze dwell timers while waiting briefly for AppKit's performDragOperation.
+            vm.cancelDwell()
+            vm.cancelBackDwell()
+            vm.cancelPaginationDwell()
+            cancelPendingMouseUpGraceTask()
+
+            let graceNanos = dropResolutionGraceNanoseconds
+            pendingMouseUpGraceTask = Task { @MainActor [weak self] in
+                if graceNanos > 0 {
+                    try? await Task.sleep(nanoseconds: graceNanos)
+                }
+                guard !Task.isCancelled, let self, self.pendingMouseUpGraceTask != nil else { return }
+                self.pendingMouseUpGraceTask = nil
+                self.stateMachine.cancel()
+                self.dismissOverlay(reason: .explicitCancel)
+            }
+        } else {
+            cancelPendingMouseUpGraceTask()
+            stateMachine.cancel()
+            dismissOverlay(reason: .explicitCancel)
+        }
     }
 
     public func inspectDraggedPayload() -> DragPayload? {
@@ -1007,7 +1084,7 @@ public final class GlobalDragMonitor: ObservableObject {
     }
 
     @discardableResult
-    private func presentOverlay(for payload: DragPayload, at point: CGPoint) -> CGPoint? {
+    package func presentOverlay(for payload: DragPayload, at point: CGPoint) -> CGPoint? {
         guard permissionProvider.isAccessibilityTrusted else { return nil }
         let availableFormats: [TargetFormat]
         let enabledPipelines: [ConversionPipeline]
@@ -1041,6 +1118,7 @@ public final class GlobalDragMonitor: ObservableObject {
 
         guard !items.isEmpty else { return nil }
 
+        cancelPendingMouseUpGraceTask()
         dragTargetView.hostView.viewModel.resetState()
         dragTargetView.hostView.viewModel.radialStyle = preferences.radialMenuStyle
         dragTargetView.hostView.viewModel.subOptionsProvider = DefaultSliceSubOptionsProvider(pipelines: enabledPipelines)
@@ -1050,9 +1128,9 @@ public final class GlobalDragMonitor: ObservableObject {
             payload: payload,
             onDropItem: { [weak self] droppedPayload, item in
                 guard let self = self else { return }
-                self.dismissOverlay()
                 switch item {
                 case .format(let target):
+                    self.dismissOverlay(reason: .dropConfirmed(label: target.displayName))
                     self.stateMachine.handleDrop(target: target)
                     switch droppedPayload {
                     case .files(let droppedURLs):
@@ -1061,6 +1139,7 @@ public final class GlobalDragMonitor: ObservableObject {
                         self.performTextConversion(text: rawText, target: target)
                     }
                 case .pipeline(let pipeline):
+                    self.dismissOverlay(reason: .dropConfirmed(label: pipeline.name))
                     self.stateMachine.handleDrop(target: .png)
                     switch droppedPayload {
                     case .files(let droppedURLs):
@@ -1070,13 +1149,14 @@ public final class GlobalDragMonitor: ObservableObject {
                     }
                 case .pipelinesHub:
                     self.stateMachine.cancel()
+                    self.dismissOverlay(reason: .explicitCancel)
                 }
             },
             onDropSubOption: { [weak self] droppedPayload, subOption in
                 guard let self = self else { return }
-                self.dismissOverlay()
                 switch subOption.action {
                 case .separateConvert(let target):
+                    self.dismissOverlay(reason: .dropConfirmed(label: subOption.displayName))
                     self.stateMachine.handleDrop(target: target)
                     switch droppedPayload {
                     case .files(let droppedURLs):
@@ -1085,34 +1165,37 @@ public final class GlobalDragMonitor: ObservableObject {
                         self.performTextConversion(text: rawText, target: target)
                     }
                 case .mergePDF:
-                    guard case .files(let droppedURLs) = droppedPayload else {
+                    guard case .files(let droppedURLs) = droppedPayload, !droppedURLs.isEmpty else {
                         self.stateMachine.cancel()
+                        self.dismissOverlay(reason: .explicitCancel)
                         return
                     }
+                    self.dismissOverlay(reason: .dropConfirmed(label: subOption.displayName))
                     self.stateMachine.handleDrop(target: .pdf)
                     self.performMergePDF(urls: droppedURLs)
                 case .customPipeline(let id):
-                    if let pipeline = self.preferences.pipelines.first(where: { $0.id == id }) {
-                        self.stateMachine.handleDrop(target: .png)
-                        switch droppedPayload {
-                        case .files(let droppedURLs):
-                            self.performPipeline(urls: droppedURLs, pipeline: pipeline)
-                        case .text(let rawText):
-                            self.performTextPipeline(text: rawText, pipeline: pipeline)
-                        }
+                    guard let pipeline = self.preferences.pipelines.first(where: { $0.id == id }) else {
+                        self.stateMachine.cancel()
+                        self.dismissOverlay(reason: .explicitCancel)
+                        return
                     }
-                case .previousPage, .nextPage:
-                    break
-                case .custom(let identifier):
-                    if identifier == "nav_back" {
-                        self.dragTargetView.hostView.viewModel.navigateBackToMain()
+                    self.dismissOverlay(reason: .dropConfirmed(label: pipeline.name))
+                    self.stateMachine.handleDrop(target: .png)
+                    switch droppedPayload {
+                    case .files(let droppedURLs):
+                        self.performPipeline(urls: droppedURLs, pipeline: pipeline)
+                    case .text(let rawText):
+                        self.performTextPipeline(text: rawText, pipeline: pipeline)
                     }
+                case .previousPage, .nextPage, .custom:
+                    self.stateMachine.cancel()
+                    self.dismissOverlay(reason: .explicitCancel)
                 }
             },
             onCancel: { [weak self] in
                 guard let self = self else { return }
                 self.stateMachine.cancel()
-                self.dismissOverlay()
+                self.dismissOverlay(reason: .explicitCancel)
             }
         )
 
@@ -1241,17 +1324,13 @@ public final class GlobalDragMonitor: ObservableObject {
         }
     }
 
-    private func dismissOverlay(endingSession: Bool = true, animated: Bool = true) {
-        if endingSession {
-            // Cancel pending dwell timers immediately without clearing hoveredIndex/navigationLevel,
-            // because macOS delivers global leftMouseUp a few ms before DragTargetView.prepareForDragOperation.
-            dragTargetView.hostView.viewModel.cancelDwell()
-            dragTargetView.hostView.viewModel.cancelBackDwell()
-            dragTargetView.hostView.viewModel.cancelPaginationDwell()
-        } else {
-            overlayPanel.ignoresMouseEvents = true
-            dragTargetView.hostView.viewModel.clearHover()
-        }
+    package func dismissOverlay(
+        reason: OverlayDismissReason = .explicitCancel,
+        endingSession: Bool = true,
+        animated: Bool = true
+    ) {
+        cancelPendingMouseUpGraceTask()
+        let viewModel = dragTargetView.hostView.viewModel
 
         let wasVisible = overlayPanel.isVisible
         let appToRestore = wasVisible ? dragSourceApplication : nil
@@ -1259,24 +1338,57 @@ public final class GlobalDragMonitor: ObservableObject {
             dragSourceApplication = nil
         }
 
-        overlayPanel.dismiss(animated: animated) { [weak self] in
-            guard let self,
-                  let appToRestore,
-                  !appToRestore.isTerminated,
-                  NSApp.isActive,
-                  !self.overlayPanel.isVisible,
-                  NSApp.modalWindow == nil,
-                  NSApp.keyWindow == nil else {
-                return
+        if !animated || reason == .systemImmediate {
+            viewModel.resetState()
+            overlayPanel.dismiss(animated: false) { [weak self] in
+                self?.restoreDragSourceApplicationIfNeeded(appToRestore)
             }
-            if #available(macOS 14.0, *) {
-                NSApp.yieldActivation(to: appToRestore)
+            if endingSession {
+                syncDragSessionBaseline()
             }
-            appToRestore.activate(options: [])
+            return
+        }
+
+        let targetPhase: OverlayVisualPhase
+        switch reason {
+        case .dropConfirmed(let label):
+            targetPhase = .exitingDrop(label: label)
+        case .explicitCancel:
+            targetPhase = .cancellingExplicit
+        case .quietTriggerRelease:
+            targetPhase = .dismissingQuiet
+        case .systemImmediate:
+            targetPhase = .dismissingQuiet
+        }
+
+        overlayPanel.ignoresMouseEvents = true
+        let exitDuration = viewModel.beginExit(targetPhase)
+
+        overlayPanel.dismiss(after: exitDuration, fadePanelAlpha: false) { [weak self] in
+            guard let self else { return }
+            if !self.overlayPanel.isVisible {
+                self.dragTargetView.hostView.viewModel.resetState()
+            }
+            self.restoreDragSourceApplicationIfNeeded(appToRestore)
         }
         if endingSession {
             syncDragSessionBaseline()
         }
+    }
+
+    private func restoreDragSourceApplicationIfNeeded(_ appToRestore: NSRunningApplication?) {
+        guard let appToRestore,
+              !appToRestore.isTerminated,
+              NSApp.isActive,
+              !overlayPanel.isVisible,
+              NSApp.modalWindow == nil,
+              NSApp.keyWindow == nil else {
+            return
+        }
+        if #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: appToRestore)
+        }
+        appToRestore.activate(options: [])
     }
 
     private func performMergePDF(urls: [URL]) {

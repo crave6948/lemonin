@@ -26,10 +26,13 @@ public final class FloatingOverlayPanel: NSPanel {
 
     private var presentationSessionID: Int = 0
     private var isDismissing: Bool = false
+    private var pendingDismissTask: Task<Void, Never>? = nil
     private var pendingDismissCompletions: [@MainActor @Sendable () -> Void] = []
 
     @discardableResult
     public func present(at screenPoint: CGPoint, fadeIn: Bool = true) -> CGPoint {
+        pendingDismissTask?.cancel()
+        pendingDismissTask = nil
         presentationSessionID += 1
         isDismissing = false
         pendingDismissCompletions.removeAll()
@@ -66,48 +69,80 @@ public final class FloatingOverlayPanel: NSPanel {
         return CGPoint(x: originX + (panelWidth / 2.0), y: originY + (panelHeight / 2.0))
     }
 
-    public func dismiss(animated: Bool = true, completion: (@MainActor @Sendable () -> Void)? = nil) {
+    /// Orders out the panel after waiting `delay` seconds so SwiftUI exit animations complete cleanly.
+    public func dismiss(
+        after delay: TimeInterval,
+        fadePanelAlpha: Bool = false,
+        completion: (@MainActor @Sendable () -> Void)? = nil
+    ) {
         guard isVisible else {
+            pendingDismissTask?.cancel()
+            pendingDismissTask = nil
             isDismissing = false
             pendingDismissCompletions.removeAll()
+            ignoresMouseEvents = false
             orderOut(nil)
+            alphaValue = 1.0
             completion?()
             return
         }
 
-        if animated {
-            if let completion {
-                pendingDismissCompletions.append(completion)
-            }
-            // Coalesce duplicate animated dismiss calls while a fade-out is already in flight
-            // for the current presentation session (e.g. global leftMouseUp followed ms later by performDragOperation).
-            guard !isDismissing else { return }
+        guard delay > 0 else {
+            dismiss(animated: false, completion: completion)
+            return
+        }
 
-            isDismissing = true
-            let currentSession = presentationSessionID
+        if let completion {
+            pendingDismissCompletions.append(completion)
+        }
+        ignoresMouseEvents = true
 
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.12
+        // Coalesce duplicate animated dismiss calls while an exit is already in flight for this session.
+        guard !isDismissing else { return }
+
+        isDismissing = true
+        let currentSession = presentationSessionID
+
+        if fadePanelAlpha {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = delay
                 context.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 animator().alphaValue = 0.0
-            }, completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.presentationSessionID == currentSession else {
-                        return
-                    }
-                    self.isDismissing = false
-                    self.orderOut(nil)
-                    self.alphaValue = 1.0
-                    let completions = self.pendingDismissCompletions
-                    self.pendingDismissCompletions.removeAll()
-                    for block in completions {
-                        block()
-                    }
-                }
-            })
+            }
         } else {
+            alphaValue = 1.0
+        }
+
+        let nanos = UInt64(max(0.0, delay) * 1_000_000_000)
+        pendingDismissTask = Task { @MainActor [weak self] in
+            if nanos > 0 {
+                try? await Task.sleep(nanoseconds: nanos)
+            }
+            guard !Task.isCancelled, let self, self.presentationSessionID == currentSession else {
+                return
+            }
+            self.pendingDismissTask = nil
+            self.isDismissing = false
+            self.orderOut(nil)
+            self.alphaValue = 1.0
+            self.ignoresMouseEvents = false
+            let completions = self.pendingDismissCompletions
+            self.pendingDismissCompletions.removeAll()
+            for block in completions {
+                block()
+            }
+        }
+    }
+
+    public func dismiss(animated: Bool = true, completion: (@MainActor @Sendable () -> Void)? = nil) {
+        if animated {
+            dismiss(after: 0.12, fadePanelAlpha: true, completion: completion)
+        } else {
+            pendingDismissTask?.cancel()
+            pendingDismissTask = nil
             presentationSessionID += 1
             isDismissing = false
+            ignoresMouseEvents = false
             let completions = pendingDismissCompletions
             pendingDismissCompletions.removeAll()
             orderOut(nil)

@@ -7,6 +7,38 @@ import SwiftUI
 public enum OverlayVisualPhase: Equatable, Sendable {
     case entering
     case interactive
+    case exitingDrop(label: String)
+    case cancellingExplicit
+    case dismissingQuiet
+
+    public var isExiting: Bool {
+        switch self {
+        case .exitingDrop, .cancellingExplicit, .dismissingQuiet:
+            return true
+        case .entering, .interactive:
+            return false
+        }
+    }
+}
+
+/// Frozen navigation and hover snapshot preserved while `X8` exit animations play out.
+public struct OverlayExitSnapshot: Equatable, Sendable {
+    public let navigationLevel: RadialNavigationLevel
+    public let radialStyle: RadialMenuStyle
+    public let hoveredIndex: Int?
+    public let hoveredSubIndex: Int?
+
+    public init(
+        navigationLevel: RadialNavigationLevel,
+        radialStyle: RadialMenuStyle,
+        hoveredIndex: Int?,
+        hoveredSubIndex: Int?
+    ) {
+        self.navigationLevel = navigationLevel
+        self.radialStyle = radialStyle
+        self.hoveredIndex = hoveredIndex
+        self.hoveredSubIndex = hoveredSubIndex
+    }
 }
 
 /// Identifies the slice currently driving a `D1 · Outer Rim Arc Sweep` dwell countdown.
@@ -48,6 +80,8 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     @Published public private(set) var visualPhase: OverlayVisualPhase = .interactive
     @Published public private(set) var presentationGeneration: UInt64 = 0
     @Published public private(set) var activeDwell: ActiveDwellState? = nil
+    @Published public private(set) var exitSnapshot: OverlayExitSnapshot? = nil
+    @Published public private(set) var exitProgress: Double = 0.0
 
     /// Optional override for Reduce Motion (used by deterministic tests). When `nil`, reads macOS Accessibility setting.
     public var reduceMotionOverride: Bool? = nil
@@ -97,6 +131,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         items: [LemonSliceItem],
         sourceURLs: [URL]
     ) {
+        guard !visualPhase.isExiting else { return }
         switch navigationLevel {
         case .main:
             handleMainLayerHover(
@@ -137,6 +172,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     public func updateHover(at location: CGPoint, center: CGPoint, geometry: RadialMenuGeometry, sliceCount: Int) {
+        guard !visualPhase.isExiting else { return }
         let newIndex = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: sliceCount)
         if newIndex != hoveredIndex {
             if newIndex != nil {
@@ -147,6 +183,13 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     public func clearHover() {
+        guard !visualPhase.isExiting else {
+            cancelPaginationDwell()
+            cancelBackDwell()
+            cancelDwell()
+            activeDwell = nil
+            return
+        }
         resetState()
     }
 
@@ -483,6 +526,78 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         }
     }
 
+    /// Returns the total animation duration (in seconds) for the requested exit phase.
+    public func exitDuration(for phase: OverlayVisualPhase) -> TimeInterval {
+        if isReduceMotionEnabled {
+            switch phase {
+            case .exitingDrop, .cancellingExplicit:
+                return 0.24
+            case .dismissingQuiet:
+                return 0.09
+            case .entering, .interactive:
+                return 0.0
+            }
+        }
+
+        switch phase {
+        case .exitingDrop:
+            return 0.34
+        case .cancellingExplicit:
+            return 0.18
+        case .dismissingQuiet:
+            return 0.12
+        case .entering, .interactive:
+            return 0.0
+        }
+    }
+
+    /// Captures the active visual state, enters an `X8` exit phase, and drives `exitProgress` from `0` to `1`.
+    @discardableResult
+    public func beginExit(_ phase: OverlayVisualPhase) -> TimeInterval {
+        guard phase.isExiting else { return 0.0 }
+
+        cancelPaginationDwell()
+        cancelBackDwell()
+        cancelDwell()
+        activeDwell = nil
+        pendingEntranceGeneration = nil
+
+        if !visualPhase.isExiting {
+            exitSnapshot = OverlayExitSnapshot(
+                navigationLevel: navigationLevel,
+                radialStyle: radialStyle,
+                hoveredIndex: hoveredIndex,
+                hoveredSubIndex: hoveredSubIndex
+            )
+        }
+
+        presentationGeneration &+= 1
+        let generation = presentationGeneration
+        let duration = exitDuration(for: phase)
+
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            self.visualPhase = phase
+            self.exitProgress = 0.0
+        }
+
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.presentationGeneration == generation,
+                      self.visualPhase == phase else {
+                    return
+                }
+                withAnimation(.linear(duration: duration)) {
+                    self.exitProgress = 1.0
+                }
+            }
+        }
+
+        return duration
+    }
+
     /// Synchronously prepares the radial menu in its collapsed pre-entrance state without animation.
     public func prepareEntrance() {
         presentationGeneration &+= 1
@@ -492,6 +607,8 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
+            self.exitSnapshot = nil
+            self.exitProgress = 0.0
             self.visualPhase = .entering
         }
     }
@@ -523,6 +640,8 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         pendingEntranceGeneration = nil
         backDwellArmed = false
         paginationDwellArmed = true
+        exitSnapshot = nil
+        exitProgress = 0.0
         visualPhase = .interactive
         navigationLevel = .main
         hoveredIndex = nil

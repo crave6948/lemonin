@@ -27,6 +27,53 @@ public struct SliceDisplayGeometry: Equatable, Sendable {
     }
 }
 
+/// Evaluated per-frame visual parameters for `X8 · Hub Checkmark Collapse` and quiet trigger release.
+public struct ExitVisualMetrics: Equatable, Sendable {
+    public let sliceCollapse: Double
+    public let sliceScale: Double
+    public let sliceOpacity: Double
+    public let rindScale: Double
+    public let rindOpacity: Double
+    public let hubScale: Double
+    public let hubOpacity: Double
+    public let wheelScale: Double
+    public let wheelOpacity: Double
+
+    public static let identity = ExitVisualMetrics(
+        sliceCollapse: 0.0,
+        sliceScale: 1.0,
+        sliceOpacity: 1.0,
+        rindScale: 1.0,
+        rindOpacity: 1.0,
+        hubScale: 1.0,
+        hubOpacity: 1.0,
+        wheelScale: 1.0,
+        wheelOpacity: 1.0
+    )
+
+    public init(
+        sliceCollapse: Double,
+        sliceScale: Double,
+        sliceOpacity: Double,
+        rindScale: Double,
+        rindOpacity: Double,
+        hubScale: Double,
+        hubOpacity: Double,
+        wheelScale: Double,
+        wheelOpacity: Double
+    ) {
+        self.sliceCollapse = sliceCollapse
+        self.sliceScale = sliceScale
+        self.sliceOpacity = sliceOpacity
+        self.rindScale = rindScale
+        self.rindOpacity = rindOpacity
+        self.hubScale = hubScale
+        self.hubOpacity = hubOpacity
+        self.wheelScale = wheelScale
+        self.wheelOpacity = wheelOpacity
+    }
+}
+
 public struct RadialMenuGeometry: Sendable {
     public static let defaultLayer1OuterRadius: Double = 110.0
     public static let defaultConcentricInnerRadius: Double = 116.0
@@ -414,5 +461,106 @@ public struct RadialMenuGeometry: Sendable {
             outerRadius: display.outerRadius,
             radialLift: display.radialLift * t
         )
+    }
+
+    // MARK: - X8 · Hub Checkmark Collapse & Quiet Exit Curves
+
+    private static func easeInCubic(_ x: Double) -> Double {
+        let clamped = min(1.0, max(0.0, x))
+        return clamped * clamped * clamped
+    }
+
+    /// Evaluates macOS 13-compatible `X8` exit curves at normalized progress `0.0...1.0`.
+    public static func exitVisualMetrics(
+        phase: OverlayVisualPhase,
+        progress: Double,
+        reduceMotion: Bool
+    ) -> ExitVisualMetrics {
+        let t = min(1.0, max(0.0, progress))
+
+        switch phase {
+        case .entering, .interactive:
+            return .identity
+
+        case .exitingDrop:
+            if reduceMotion {
+                let fastSliceFade = 1.0 - min(1.0, t / 0.35)
+                let hubFade = t < 0.625 ? 1.0 : 1.0 - easeInCubic((t - 0.625) / 0.375)
+                return ExitVisualMetrics(
+                    sliceCollapse: 0.0,
+                    sliceScale: 1.0,
+                    sliceOpacity: fastSliceFade,
+                    rindScale: 1.0,
+                    rindOpacity: fastSliceFade,
+                    hubScale: 1.0,
+                    hubOpacity: hubFade,
+                    wheelScale: 1.0,
+                    wheelOpacity: 1.0
+                )
+            }
+
+            let collapse = easeInCubic(min(1.0, t / 0.41))
+            let rindCollapse = easeInCubic(min(1.0, t / 0.42))
+            let hubBounce = 1.0 + 0.22 * sin(min(1.0, t * 1.25) * .pi)
+            let hubFade = t < 0.72 ? 1.0 : 1.0 - easeInCubic((t - 0.72) / 0.28)
+            return ExitVisualMetrics(
+                sliceCollapse: collapse,
+                sliceScale: 1.0,
+                sliceOpacity: 1.0 - rindCollapse,
+                rindScale: 1.0 + (0.42 - 1.0) * rindCollapse,
+                rindOpacity: 1.0 - rindCollapse,
+                hubScale: hubBounce,
+                hubOpacity: hubFade,
+                wheelScale: 1.0,
+                wheelOpacity: 1.0
+            )
+
+        case .cancellingExplicit:
+            if reduceMotion {
+                let fastSliceFade = 1.0 - min(1.0, t / 0.375)
+                let hubFade = t < 0.625 ? 1.0 : 1.0 - easeInCubic((t - 0.625) / 0.375)
+                return ExitVisualMetrics(
+                    sliceCollapse: 0.0,
+                    sliceScale: 1.0,
+                    sliceOpacity: fastSliceFade,
+                    rindScale: 1.0,
+                    rindOpacity: fastSliceFade,
+                    hubScale: 1.0,
+                    hubOpacity: hubFade,
+                    wheelScale: 1.0,
+                    wheelOpacity: 1.0
+                )
+            }
+
+            let sliceShrinkT = easeInCubic(min(1.0, t / 0.65))
+            let sliceFadeT = easeInCubic(min(1.0, t / 0.72))
+            let hubFade = t < 0.65 ? 1.0 : 1.0 - easeInCubic((t - 0.65) / 0.35)
+            return ExitVisualMetrics(
+                sliceCollapse: 0.0,
+                sliceScale: 1.0 + (0.90 - 1.0) * sliceShrinkT,
+                sliceOpacity: 1.0 - sliceFadeT,
+                rindScale: 1.0 + (0.90 - 1.0) * sliceShrinkT,
+                rindOpacity: 1.0 - sliceShrinkT,
+                hubScale: 1.0 + (0.94 - 1.0) * easeInCubic(t),
+                hubOpacity: hubFade,
+                wheelScale: 1.0,
+                wheelOpacity: 1.0
+            )
+
+        case .dismissingQuiet:
+            let fade = 1.0 - easeInCubic(t)
+            let scale = reduceMotion ? 1.0 : (1.0 + (0.92 - 1.0) * easeInCubic(t))
+            return ExitVisualMetrics(
+                sliceCollapse: 0.0,
+                sliceScale: 1.0,
+                sliceOpacity: 1.0,
+                rindScale: 1.0,
+                rindOpacity: 1.0,
+                hubScale: 1.0,
+                hubOpacity: 1.0,
+                wheelScale: scale,
+                wheelOpacity: fade
+            )
+        }
     }
 }

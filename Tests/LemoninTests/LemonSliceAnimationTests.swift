@@ -19,6 +19,10 @@ public enum LemonSliceAnimationTests {
         try await testActiveDwellPaginationLifecycleInBothStyles()
         try await testPaginationOverlapAntiRepeatAndBackGuard()
         testS2AngularFanAndSweepGeometryAndIdentity()
+        testX8ExitVisualMetricsAndBounceCurve()
+        testViewModelExitSnapshotPreservationAndPreemption()
+        try await testFloatingOverlayPanelDurationDismissAndSynchronousPreemption()
+        try await testNonConvertingDropsAndMouseUpGraceResolution()
         print("  ✔ LemonSliceAnimationTests passed.")
     }
 
@@ -601,5 +605,269 @@ public enum LemonSliceAnimationTests {
         let snapC = ConcentricSubLayerSnapshot(parentIndex: 0, subOptions: [.pdfSingle, .pdfMerge], pageIndex: 1)
         assert(snapA == snapB && snapA != snapC, "ConcentricSubLayerSnapshot must be Equatable")
         assertSendable(snapA)
+    }
+
+    private static func testX8ExitVisualMetricsAndBounceCurve() {
+        // 1. Standard Drop Confirmation (340ms): collapse -> hub bounce 1.0 -> 1.22 -> 1.0 -> late fade
+        let dropStart = RadialMenuGeometry.exitVisualMetrics(phase: .exitingDrop(label: "WEBP"), progress: 0.0, reduceMotion: false)
+        assert(abs(dropStart.sliceCollapse) < 1e-9, "At t=0 sliceCollapse must be 0")
+        assert(abs(dropStart.hubScale - 1.0) < 1e-9, "At t=0 hubScale must be 1.0")
+        assert(abs(dropStart.hubOpacity - 1.0) < 1e-9, "At t=0 hubOpacity must be 1.0")
+
+        let dropPeak = RadialMenuGeometry.exitVisualMetrics(phase: .exitingDrop(label: "WEBP"), progress: 0.40, reduceMotion: false)
+        assert(abs(dropPeak.hubScale - 1.22) < 1e-6, "At t=0.40 hubScale must peak at 1.22, got \(dropPeak.hubScale)")
+        assert(abs(dropPeak.hubOpacity - 1.0) < 1e-9, "At t=0.40 hubOpacity must still be 1.0")
+
+        let dropCollapsed = RadialMenuGeometry.exitVisualMetrics(phase: .exitingDrop(label: "WEBP"), progress: 0.42, reduceMotion: false)
+        assert(abs(dropCollapsed.sliceCollapse - 1.0) < 1e-9, "At t=0.42 sliceCollapse must reach 1.0")
+        assert(abs(dropCollapsed.sliceOpacity) < 1e-9, "At t=0.42 sliceOpacity must reach 0.0")
+        assert(abs(dropCollapsed.rindOpacity) < 1e-9, "At t=0.42 rindOpacity must reach 0.0")
+
+        let dropSettled = RadialMenuGeometry.exitVisualMetrics(phase: .exitingDrop(label: "WEBP"), progress: 0.80, reduceMotion: false)
+        assert(abs(dropSettled.hubScale - 1.0) < 1e-6, "At t=0.80 hubScale must settle back to 1.0, got \(dropSettled.hubScale)")
+        assert(dropSettled.hubOpacity > 0.0 && dropSettled.hubOpacity < 1.0, "At t=0.80 hubOpacity must be mid-fade")
+
+        let dropEnd = RadialMenuGeometry.exitVisualMetrics(phase: .exitingDrop(label: "WEBP"), progress: 1.0, reduceMotion: false)
+        assert(abs(dropEnd.hubOpacity) < 1e-9, "At t=1.0 hubOpacity must reach 0.0")
+
+        // 2. Explicit Cancel (180ms): slices shrink 0.90x, hub shrinks 0.94x with late fade
+        let cancelMid = RadialMenuGeometry.exitVisualMetrics(phase: .cancellingExplicit, progress: 0.65, reduceMotion: false)
+        assert(abs(cancelMid.sliceScale - 0.90) < 1e-6, "Explicit cancel slices must shrink to 0.90")
+        assert(abs(cancelMid.hubOpacity - 1.0) < 1e-9, "Explicit cancel hub must stay readable until t=0.65")
+
+        let cancelEnd = RadialMenuGeometry.exitVisualMetrics(phase: .cancellingExplicit, progress: 1.0, reduceMotion: false)
+        assert(abs(cancelEnd.hubScale - 0.94) < 1e-6, "Explicit cancel hub must settle at 0.94x")
+        assert(abs(cancelEnd.hubOpacity) < 1e-9, "Explicit cancel hubOpacity must fade to 0")
+
+        // 3. Quiet Shift-Release (120ms): 0.92x wheel shrink + fade
+        let quietEnd = RadialMenuGeometry.exitVisualMetrics(phase: .dismissingQuiet, progress: 1.0, reduceMotion: false)
+        assert(abs(quietEnd.wheelScale - 0.92) < 1e-6, "Quiet dismiss must shrink wheel to 0.92x")
+        assert(abs(quietEnd.wheelOpacity) < 1e-9, "Quiet dismiss must fade wheelOpacity to 0")
+
+        // 4. Reduce Motion variants: zero bounce/shrink, readable hold before fade
+        let rmDropMid = RadialMenuGeometry.exitVisualMetrics(phase: .exitingDrop(label: "WEBP"), progress: 0.50, reduceMotion: true)
+        assert(abs(rmDropMid.hubScale - 1.0) < 1e-9, "Reduce Motion drop must not bounce hubScale")
+        assert(abs(rmDropMid.hubOpacity - 1.0) < 1e-9, "Reduce Motion drop must hold badge before fade")
+        let rmQuietEnd = RadialMenuGeometry.exitVisualMetrics(phase: .dismissingQuiet, progress: 1.0, reduceMotion: true)
+        assert(abs(rmQuietEnd.wheelScale - 1.0) < 1e-9, "Reduce Motion quiet dismiss must not scale wheel")
+        assert(abs(rmQuietEnd.wheelOpacity) < 1e-9, "Reduce Motion quiet dismiss must fade wheelOpacity to 0")
+    }
+
+    private static func testViewModelExitSnapshotPreservationAndPreemption() {
+        let vm = LemonRadialViewModel(radialStyle: .concentric)
+        vm.reduceMotionOverride = false
+        vm.hoveredIndex = 0
+        vm.activateSubLayer(parentIndex: 0, parentItem: .format(.pdf), options: [.pdfSingle, .pdfMerge])
+        vm.hoveredSubIndex = 1
+
+        let duration = vm.beginExit(.exitingDrop(label: "All/pdf"))
+        assert(abs(duration - 0.34) < 1e-9, "Standard drop exit duration must be 0.34s")
+        assert(vm.visualPhase == .exitingDrop(label: "All/pdf"), "visualPhase must enter .exitingDrop")
+        assert(vm.exitSnapshot?.hoveredIndex == 0, "exitSnapshot must capture hoveredIndex")
+        assert(vm.exitSnapshot?.hoveredSubIndex == 1, "exitSnapshot must capture hoveredSubIndex")
+        assert(vm.exitSnapshot?.radialStyle == .concentric, "exitSnapshot must capture radialStyle")
+        if case .subLayer(let parentIdx, _, _, _, _) = vm.exitSnapshot?.navigationLevel {
+            assert(parentIdx == 0, "exitSnapshot must preserve subLayer navigationLevel")
+        } else {
+            assertionFailure("exitSnapshot must preserve .subLayer")
+        }
+
+        // clearHover() called by performDragOperation/concludeDragOperation/draggingExited must NOT wipe exit state
+        vm.clearHover()
+        assert(vm.visualPhase == .exitingDrop(label: "All/pdf"), "clearHover during exit must preserve visualPhase")
+        assert(vm.exitSnapshot?.hoveredSubIndex == 1, "clearHover during exit must preserve exitSnapshot")
+
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        assert(abs(vm.exitProgress - 1.0) < 1e-9, "RunLoop tick must advance exitProgress to 1.0")
+
+        // Rapid re-present preempts exiting state cleanly
+        vm.prepareEntrance()
+        assert(vm.visualPhase == .entering, "prepareEntrance must reset exiting state to .entering")
+        assert(vm.exitSnapshot == nil, "prepareEntrance must clear exitSnapshot")
+        assert(abs(vm.exitProgress) < 1e-9, "prepareEntrance must reset exitProgress to 0.0")
+
+        // Reduce Motion durations
+        vm.reduceMotionOverride = true
+        assert(abs(vm.exitDuration(for: .exitingDrop(label: "PNG")) - 0.24) < 1e-9)
+        assert(abs(vm.exitDuration(for: .cancellingExplicit) - 0.24) < 1e-9)
+        assert(abs(vm.exitDuration(for: .dismissingQuiet) - 0.09) < 1e-9)
+    }
+
+    private static func testFloatingOverlayPanelDurationDismissAndSynchronousPreemption() async throws {
+        _ = NSApplication.shared
+        let panel = FloatingOverlayPanel()
+        TestOverlayConfig.apply(to: panel)
+
+        // 1. Duration-aware dismiss holds alphaValue == 1.0 and ignoresMouseEvents == true until delay elapses
+        _ = panel.present(at: CGPoint(x: 200, y: 200), fadeIn: false)
+        assert(panel.isVisible, "Panel must be visible after present")
+        panel.dismiss(after: 0.06, fadePanelAlpha: false)
+        assert(panel.isVisible, "Panel must remain visible during SwiftUI exit window")
+        assert(panel.ignoresMouseEvents, "Panel must ignore mouse events immediately during exit")
+        assert(abs(panel.alphaValue - 1.0) < 1e-6, "Panel must keep alphaValue 1.0 when SwiftUI owns exit animation")
+
+        try await Task.sleep(nanoseconds: 95_000_000)
+        assert(!panel.isVisible, "Panel must orderOut after exit delay")
+        assert(!panel.ignoresMouseEvents, "Panel must restore ignoresMouseEvents = false after orderOut")
+
+        // 2. Synchronous dismiss(animated: false) must preempt pending duration dismiss immediately
+        _ = panel.present(at: CGPoint(x: 200, y: 200), fadeIn: false)
+        panel.dismiss(after: 0.25, fadePanelAlpha: false)
+        assert(panel.isVisible, "Panel should still be visible right after async dismiss(after:)")
+        panel.dismiss(animated: false)
+        assert(!panel.isVisible, "dismiss(animated: false) must orderOut synchronously")
+
+        // 3. Re-presenting during an in-flight dismiss must cancel stale orderOut via presentationSessionID
+        _ = panel.present(at: CGPoint(x: 200, y: 200), fadeIn: false)
+        panel.dismiss(after: 0.06, fadePanelAlpha: false)
+        _ = panel.present(at: CGPoint(x: 220, y: 220), fadeIn: false)
+        try await Task.sleep(nanoseconds: 95_000_000)
+        assert(panel.isVisible, "Stale dismiss task must not orderOut a newly presented session")
+        assert(!panel.ignoresMouseEvents, "Newly presented session must accept mouse events")
+        panel.dismiss(animated: false)
+    }
+
+    private static func testNonConvertingDropsAndMouseUpGraceResolution() async throws {
+        _ = NSApplication.shared
+        let suiteName = "com.arako.lemonin.tests.x8.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lemonin-x8-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let prefs = AppPreferences(
+            defaults: defaults,
+            pipelinesDirectoryURL: tempDir.appendingPathComponent("Pipelines", isDirectory: true),
+            backupsDirectoryURL: tempDir.appendingPathComponent("Backups", isDirectory: true)
+        )
+        prefs.isSoundEffectsEnabled = false
+        prefs.saveInSameFolderAsSource = false
+        prefs.customOutputFolderPath = tempDir.path
+
+        let perms = AnimationTestPermissionProvider(
+            isAccessibilityTrusted: true,
+            isInputMonitoringGranted: true,
+            isEventTapProbeAvailable: true
+        )
+        let monitor = GlobalDragMonitor(
+            preferences: prefs,
+            workspaceManager: MockWorkspaceManager(),
+            permissionProvider: perms,
+            dropResolutionGraceNanoseconds: 40_000_000
+        )
+        TestOverlayConfig.apply(to: monitor.overlayPanel)
+        defer {
+            monitor.stop()
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Create a real tiny PNG so a confirmed .webp conversion completes inside tempDir without error alerts
+        let samplePNG = tempDir.appendingPathComponent("sample.png")
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        if let ctx = CGContext(
+            data: nil,
+            width: 8,
+            height: 8,
+            bitsPerComponent: 8,
+            bytesPerRow: 32,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let img = ctx.makeImage(),
+           let dest = CGImageDestinationCreateWithURL(samplePNG as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(dest, img, nil)
+            CGImageDestinationFinalize(dest)
+        }
+
+        let center = CGPoint(x: 200, y: 200)
+
+        // 1. Non-converting drops must route to .cancellingExplicit (never gold checkmark)
+        _ = monitor.presentOverlay(for: .files([samplePNG]), at: center)
+        monitor.dragTargetView.hostView.rootView.onSelectItem?(.pipelinesHub(count: 1))
+        assert(monitor.dragTargetView.hostView.viewModel.visualPhase == .cancellingExplicit, "PipelinesHub drop must route to .cancellingExplicit")
+        assert(monitor.stateMachine.state == .idle, "PipelinesHub drop must leave stateMachine .idle")
+        monitor.overlayPanel.dismiss(animated: false)
+
+        _ = monitor.presentOverlay(for: .text("hello world"), at: center)
+        monitor.dragTargetView.hostView.rootView.onSelectSubOption?(.pdfMerge)
+        assert(monitor.dragTargetView.hostView.viewModel.visualPhase == .cancellingExplicit, "Text -> All/pdf drop must route to .cancellingExplicit")
+        assert(monitor.stateMachine.state == .idle, "Text -> All/pdf drop must leave stateMachine .idle")
+        monitor.overlayPanel.dismiss(animated: false)
+
+        _ = monitor.presentOverlay(for: .files([samplePNG]), at: center)
+        let missingPipeline = SubSliceOption(
+            id: "sub_pipe_missing",
+            displayName: "Missing",
+            systemImageName: "gearshape",
+            action: .customPipeline("nonexistent-id")
+        )
+        monitor.dragTargetView.hostView.rootView.onSelectSubOption?(missingPipeline)
+        assert(monitor.dragTargetView.hostView.viewModel.visualPhase == .cancellingExplicit, "Missing pipeline drop must route to .cancellingExplicit")
+        monitor.overlayPanel.dismiss(animated: false)
+
+        // 2. mouseUp grace window holds against Shift-release race, then resolves immediately on drop
+        _ = monitor.presentOverlay(for: .files([samplePNG]), at: center)
+        monitor.stateMachine.handleDragStarted(fileURLs: [samplePNG], isTriggerActive: true, mouseLocation: center)
+        monitor.dragTargetView.hostView.viewModel.hoveredIndex = 0
+        monitor.performMouseUpHandling()
+        assert(monitor.isAwaitingDropResolution == true, "Hovering a slice on mouseUp must enter grace window")
+        assert(monitor.overlayPanel.isVisible == true, "Overlay must stay visible during grace window")
+
+        // Simulate releasing Shift right after mouseUp before AppKit delivers performDragOperation
+        monitor.handlePassiveFlagsChanged(keyCode: TriggerKey.leftShift.keyCode, flagsRawValue: 0, isLeftMouseDown: false)
+        assert(monitor.isAwaitingDropResolution == true, "Shift release during grace window must not cancel pending drop")
+        assert(monitor.dragTargetView.hostView.viewModel.visualPhase != .dismissingQuiet, "Shift release during grace window must not trigger quiet dismiss")
+
+        monitor.dragTargetView.hostView.rootView.onSelectItem?(.format(.webp))
+        assert(monitor.isAwaitingDropResolution == false, "Confirmed drop must immediately resolve grace window")
+        assert(monitor.dragTargetView.hostView.viewModel.visualPhase == .exitingDrop(label: "WebP"), "Confirmed drop must trigger .exitingDrop(label: WebP)")
+
+        // Allow async WebP conversion to finish before cleanup
+        try await Task.sleep(nanoseconds: 120_000_000)
+        monitor.overlayPanel.dismiss(animated: false)
+
+        // 3. Expired grace window falls back to .cancellingExplicit
+        _ = monitor.presentOverlay(for: .files([samplePNG]), at: center)
+        monitor.dragTargetView.hostView.viewModel.hoveredIndex = 0
+        monitor.performMouseUpHandling()
+        assert(monitor.isAwaitingDropResolution == true, "Grace task must be active")
+        try await Task.sleep(nanoseconds: 75_000_000)
+        assert(monitor.isAwaitingDropResolution == false, "Grace task must clear after timeout")
+        assert(monitor.dragTargetView.hostView.viewModel.visualPhase == .cancellingExplicit, "Expired grace task must route to .cancellingExplicit")
+        monitor.overlayPanel.dismiss(animated: false)
+
+        // 4. Releasing mouse in Center Hub / outside slices cancels immediately with zero grace delay
+        _ = monitor.presentOverlay(for: .files([samplePNG]), at: center)
+        monitor.dragTargetView.hostView.viewModel.hoveredIndex = nil
+        monitor.performMouseUpHandling()
+        assert(monitor.isAwaitingDropResolution == false, "Hub/outside mouseUp must not enter grace window")
+        assert(monitor.dragTargetView.hostView.viewModel.visualPhase == .cancellingExplicit, "Hub/outside mouseUp must immediately enter .cancellingExplicit")
+    }
+}
+
+@MainActor
+private final class AnimationTestPermissionProvider: PermissionProviding {
+    var isAccessibilityTrusted: Bool
+    var isInputMonitoringGranted: Bool
+    var isEventTapProbeAvailable: Bool
+
+    init(
+        isAccessibilityTrusted: Bool,
+        isInputMonitoringGranted: Bool,
+        isEventTapProbeAvailable: Bool
+    ) {
+        self.isAccessibilityTrusted = isAccessibilityTrusted
+        self.isInputMonitoringGranted = isInputMonitoringGranted
+        self.isEventTapProbeAvailable = isEventTapProbeAvailable
+    }
+
+    @discardableResult
+    func requestAccessibilityPrompt() -> Bool { isAccessibilityTrusted }
+
+    @discardableResult
+    func requestInputMonitoring() -> Bool { isInputMonitoringGranted }
+
+    func probeKeyboardEventTapAvailability() -> Bool {
+        isAccessibilityTrusted && isEventTapProbeAvailable
     }
 }

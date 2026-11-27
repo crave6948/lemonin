@@ -261,13 +261,6 @@ public final class DragTargetView: NSView {
             return false
         }
 
-        let urls: [URL]
-        if case .files(let fileURLs) = payload {
-            urls = fileURLs
-        } else {
-            urls = []
-        }
-
         switch hostView.viewModel.navigationLevel {
         case .main:
             if let hovered = hostView.viewModel.hoveredIndex, hovered >= 0, hovered < items.count {
@@ -281,15 +274,13 @@ public final class DragTargetView: NSView {
                 return false
             }
 
-        case .subLayer(let parentIndex, let parentItem, let subOptions, _, _):
+        case .subLayer(_, _, let subOptions, _, _):
             if hostView.viewModel.radialStyle == .concentric {
                 if let subIdx = hostView.viewModel.hoveredSubIndex, subIdx < subOptions.count {
                     let subOption = subOptions[subIdx]
-                    if subOption.action == .previousPage {
-                        hostView.viewModel.changePage(delta: -1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
-                        return false
-                    } else if subOption.action == .nextPage {
-                        hostView.viewModel.changePage(delta: 1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
+                    if subOption.action == .previousPage || subOption.action == .nextPage {
+                        onCancel?()
+                        hostView.viewModel.clearHover()
                         return false
                     }
                     dispatchDropSubOption(subOption, payload: payload)
@@ -308,15 +299,14 @@ public final class DragTargetView: NSView {
             } else {
                 if let subIdx = hostView.viewModel.hoveredSubIndex {
                     if subIdx == subOptions.count {
-                        hostView.viewModel.navigateBackToMain()
+                        onCancel?()
+                        hostView.viewModel.clearHover()
                         return false
                     } else if subIdx < subOptions.count {
                         let subOption = subOptions[subIdx]
-                        if subOption.action == .previousPage {
-                            hostView.viewModel.changePage(delta: -1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
-                            return false
-                        } else if subOption.action == .nextPage {
-                            hostView.viewModel.changePage(delta: 1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
+                        if subOption.action == .previousPage || subOption.action == .nextPage {
+                            onCancel?()
+                            hostView.viewModel.clearHover()
                             return false
                         }
                         dispatchDropSubOption(subOption, payload: payload)
