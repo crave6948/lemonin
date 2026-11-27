@@ -28,9 +28,6 @@ public final class FloatingOverlayPanel: NSPanel {
     private var isDismissing: Bool = false
     private var pendingDismissCompletions: [@MainActor @Sendable () -> Void] = []
 
-    /// Positions and presents the panel centered at `screenPoint`.
-    /// When `fadeIn` is `false`, `alphaValue` is set to `1.0` immediately so SwiftUI drives entrance opacity and bloom.
-    /// Returns the clamped center point of the window in screen coordinates.
     @discardableResult
     public func present(at screenPoint: CGPoint, fadeIn: Bool = true) -> CGPoint {
         presentationSessionID += 1

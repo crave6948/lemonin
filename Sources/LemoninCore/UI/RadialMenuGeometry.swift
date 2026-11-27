@@ -27,7 +27,6 @@ public struct SliceDisplayGeometry: Equatable, Sendable {
     }
 }
 
-/// Mathematical geometry calculator for polar coordinates, angles, and layout in the lemon radial menu.
 public struct RadialMenuGeometry: Sendable {
     public static let defaultLayer1OuterRadius: Double = 110.0
     public static let defaultConcentricInnerRadius: Double = 116.0

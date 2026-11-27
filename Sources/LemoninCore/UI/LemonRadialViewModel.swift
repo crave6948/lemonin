@@ -39,7 +39,6 @@ public struct ActiveDwellState: Equatable, Sendable {
     }
 }
 
-/// Observable view model managing hover, triple dwell timers, pagination, and multi-layer navigation for the lemon radial menu.
 @MainActor
 public final class LemonRadialViewModel: ObservableObject, Sendable {
     @Published public var hoveredIndex: Int? = nil

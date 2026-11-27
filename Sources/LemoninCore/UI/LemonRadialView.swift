@@ -257,8 +257,6 @@ public struct LemonRadialView: View {
         }
     }
 
-    // MARK: - Main Slices Layer
-
     @ViewBuilder
     private func mainSlicesView(center: CGPoint) -> some View {
         let isEntering = (viewModel.visualPhase == .entering)
@@ -271,7 +269,6 @@ public struct LemonRadialView: View {
             ? nil
             : (reduceMotion ? .easeOut(duration: 0.09) : .easeOut(duration: 0.22))
 
-        // Outer Rind (Lemon Peel rim & Frosted Glass Backing)
         Circle()
             .strokeBorder(
                 Color(red: 1.0, green: 0.88, blue: 0.15).opacity(0.35),
@@ -363,7 +360,6 @@ public struct LemonRadialView: View {
                     )
                 }
 
-                // Label text placed at mid-point tracking animated angles and outer radius
                 Text(item.displayName)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundColor(isHovered ? Color.black.opacity(0.85) : Color.primary)
@@ -386,7 +382,6 @@ public struct LemonRadialView: View {
             ? .easeOut(duration: 0.09)
             : .spring(response: 0.22, dampingFraction: 0.72)
 
-        // Render inner layer
         mainSlicesView(center: center)
 
         ForEach(Array(subOptions.enumerated()), id: \.element.id) { subIndex, subOption in
