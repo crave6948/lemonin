@@ -83,6 +83,23 @@ public enum AccessibilityPermissionGatingTests {
         Notification.Name("com.arako.lemonin.tests.accessibility.\(UUID().uuidString)")
     }
 
+    private static func makeTestMonitor(
+        preferences: AppPreferences,
+        permissionProvider: any PermissionProviding,
+        accessibilityNotificationName: Notification.Name? = nil,
+        accessibilityRefreshDelayNanoseconds: UInt64 = 20_000_000
+    ) -> GlobalDragMonitor {
+        let monitor = GlobalDragMonitor(
+            preferences: preferences,
+            workspaceManager: MockWorkspaceManager(),
+            permissionProvider: permissionProvider,
+            accessibilityNotificationName: accessibilityNotificationName ?? makeTestNotificationName(),
+            accessibilityRefreshDelayNanoseconds: accessibilityRefreshDelayNanoseconds
+        )
+        TestOverlayConfig.apply(to: monitor.overlayPanel)
+        return monitor
+    }
+
     private static func testUntrustedStartupBlocksMonitoringAndRecording() throws {
         let (prefs, suite, tempDir) = makeIsolatedPreferences()
         defer { cleanupPreferences(suiteName: suite, tempDir: tempDir) }
@@ -92,12 +109,9 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: false,
             isEventTapProbeAvailable: false
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
-            permissionProvider: mockPerms,
-            accessibilityNotificationName: makeTestNotificationName(),
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            permissionProvider: mockPerms
         )
         defer { monitor.stop() }
 
@@ -123,12 +137,9 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: false,
             isEventTapProbeAvailable: true
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
-            permissionProvider: mockPerms,
-            accessibilityNotificationName: makeTestNotificationName(),
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            permissionProvider: mockPerms
         )
         defer { monitor.stop() }
 
@@ -172,9 +183,8 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: false,
             isEventTapProbeAvailable: true
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
             permissionProvider: mockPerms,
             accessibilityNotificationName: testNotification,
             accessibilityRefreshDelayNanoseconds: 60_000_000
@@ -214,12 +224,9 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: false,
             isEventTapProbeAvailable: true
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
-            permissionProvider: mockPerms,
-            accessibilityNotificationName: makeTestNotificationName(),
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            permissionProvider: mockPerms
         )
         defer { monitor.stop() }
 
@@ -249,12 +256,9 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: true,
             isEventTapProbeAvailable: true
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
-            permissionProvider: mockPerms,
-            accessibilityNotificationName: makeTestNotificationName(),
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            permissionProvider: mockPerms
         )
         defer { monitor.stop() }
 
@@ -262,6 +266,9 @@ public enum AccessibilityPermissionGatingTests {
         assert(monitor.isMouseMonitoringActive, "Trusted startup must activate mouse monitoring")
 
         _ = monitor.overlayPanel.present(at: CGPoint(x: 200, y: 200))
+        if !TestOverlayConfig.isVisibleOnScreen {
+            assert(monitor.overlayPanel.contentView?.isHidden == true, "Test overlay contentView must be hidden by default")
+        }
         assert(monitor.overlayPanel.isVisible, "Overlay panel should be visible prior to revocation")
 
         mockPerms.isAccessibilityTrusted = false
@@ -281,12 +288,9 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: true,
             isEventTapProbeAvailable: true
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
-            permissionProvider: mockPerms,
-            accessibilityNotificationName: makeTestNotificationName(),
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            permissionProvider: mockPerms
         )
         defer { monitor.stop() }
 
@@ -318,12 +322,9 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: false,
             isEventTapProbeAvailable: true
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
-            permissionProvider: mockPerms,
-            accessibilityNotificationName: makeTestNotificationName(),
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            permissionProvider: mockPerms
         )
         defer { monitor.stop() }
 
@@ -373,12 +374,10 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: true,
             isEventTapProbeAvailable: true
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
             permissionProvider: mockPerms,
-            accessibilityNotificationName: testNotification,
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            accessibilityNotificationName: testNotification
         )
 
         monitor.start()
@@ -409,12 +408,9 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: false,
             isEventTapProbeAvailable: false
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
-            permissionProvider: mockPerms,
-            accessibilityNotificationName: makeTestNotificationName(),
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            permissionProvider: mockPerms
         )
         defer { monitor.stop() }
 
@@ -440,12 +436,9 @@ public enum AccessibilityPermissionGatingTests {
             isInputMonitoringGranted: true,
             isEventTapProbeAvailable: true
         )
-        let monitor = GlobalDragMonitor(
+        let monitor = makeTestMonitor(
             preferences: prefs,
-            workspaceManager: MockWorkspaceManager(),
-            permissionProvider: mockPerms,
-            accessibilityNotificationName: makeTestNotificationName(),
-            accessibilityRefreshDelayNanoseconds: 20_000_000
+            permissionProvider: mockPerms
         )
         defer { monitor.stop() }
 

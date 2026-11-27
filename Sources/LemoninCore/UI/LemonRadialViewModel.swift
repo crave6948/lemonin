@@ -1,13 +1,32 @@
+import AppKit
 import Foundation
 import CoreGraphics
 import SwiftUI
 
+/// Visual presentation lifecycle phase for animating entrance/exit without disturbing hit-testing.
+public enum OverlayVisualPhase: Equatable, Sendable {
+    case entering
+    case interactive
+}
+
+/// Observable view model managing hover, triple dwell timers, pagination, and multi-layer navigation for the lemon radial menu.
 @MainActor
 public final class LemonRadialViewModel: ObservableObject, Sendable {
     @Published public var hoveredIndex: Int? = nil
     @Published public var navigationLevel: RadialNavigationLevel = .main
     @Published public var hoveredSubIndex: Int? = nil
     @Published public var radialStyle: RadialMenuStyle = .concentric
+    @Published public private(set) var visualPhase: OverlayVisualPhase = .interactive
+    @Published public private(set) var presentationGeneration: UInt64 = 0
+
+    /// Optional override for Reduce Motion (used by deterministic tests). When `nil`, reads macOS Accessibility setting.
+    public var reduceMotionOverride: Bool? = nil
+
+    public var isReduceMotionEnabled: Bool {
+        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private var pendingEntranceGeneration: UInt64? = nil
 
     private var dwellTask: Task<Void, Never>? = nil
     private var currentDwellIndex: Int? = nil
@@ -397,12 +416,46 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         currentDwellIndex = nil
     }
 
+    /// Synchronously prepares the radial menu in its collapsed pre-entrance state without animation.
+    public func prepareEntrance() {
+        presentationGeneration &+= 1
+        let generation = presentationGeneration
+        pendingEntranceGeneration = generation
+
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            self.visualPhase = .entering
+        }
+    }
+
+    /// Advances `visualPhase` to `.interactive` on the next common-mode run-loop tick so SwiftUI animates entrance.
+    public func startEntranceAnimation() {
+        let generation = presentationGeneration
+        pendingEntranceGeneration = generation
+
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.presentationGeneration == generation,
+                      self.pendingEntranceGeneration == generation,
+                      self.visualPhase == .entering else {
+                    return
+                }
+                self.pendingEntranceGeneration = nil
+                self.visualPhase = .interactive
+            }
+        }
+    }
+
     public func resetState() {
         cancelPaginationDwell()
         cancelBackDwell()
         cancelDwell()
+        pendingEntranceGeneration = nil
         backDwellArmed = false
         paginationDwellArmed = true
+        visualPhase = .interactive
         navigationLevel = .main
         hoveredIndex = nil
         hoveredSubIndex = nil

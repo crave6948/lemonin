@@ -8,6 +8,7 @@ public struct LemonRadialView: View {
     public let sourceURLs: [URL]
     public let sourceText: String?
     private let previewText: String?
+    private let cachedSourceIcon: NSImage?
     public let geometry: RadialMenuGeometry
     public var onSelectItem: ((LemonSliceItem) -> Void)?
     public var onSelect: ((TargetFormat) -> Void)?
@@ -15,6 +16,14 @@ public struct LemonRadialView: View {
     public var onCancel: (() -> Void)?
 
     @ObservedObject public var viewModel: LemonRadialViewModel
+    @Environment(\.accessibilityReduceMotion) private var envReduceMotion
+
+    private var isReduceMotionEnabled: Bool {
+        if let override = viewModel.reduceMotionOverride {
+            return override
+        }
+        return envReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     public var slices: [TargetFormat] {
         items.compactMap {
@@ -130,6 +139,8 @@ public struct LemonRadialView: View {
         self.sourceURLs = sourceURLs
         self.sourceText = sourceText
         self.previewText = Self.nonEmptyPreviewSnippet(for: sourceText)
+        let resolvedURLs = !sourceURLs.isEmpty ? sourceURLs : (sourceURL.map { [$0] } ?? [])
+        self.cachedSourceIcon = resolvedURLs.first.map { NSWorkspace.shared.icon(forFile: $0.path) }
         self.geometry = geometry
         self.viewModel = viewModel
         self.onSelectItem = onSelectItem
@@ -237,8 +248,30 @@ public struct LemonRadialView: View {
         .frame(width: RadialMenuGeometry.defaultOverlaySize, height: RadialMenuGeometry.defaultOverlaySize)
     }
 
+    private var activeMainHoverIndex: Int? {
+        switch viewModel.navigationLevel {
+        case .main:
+            return viewModel.hoveredIndex
+        case .subLayer(let parentIndex, _, _, _, _):
+            return viewModel.radialStyle == .concentric ? parentIndex : nil
+        }
+    }
+
+    // MARK: - Main Slices Layer
+
     @ViewBuilder
     private func mainSlicesView(center: CGPoint) -> some View {
+        let isEntering = (viewModel.visualPhase == .entering)
+        let reduceMotion = isReduceMotionEnabled
+        let activeHover = activeMainHoverIndex
+        let chromeScaleAnimation: Animation? = isEntering
+            ? nil
+            : (reduceMotion ? .easeOut(duration: 0.09) : .spring(response: RadialMenuGeometry.entranceSliceResponse, dampingFraction: 0.74))
+        let chromeOpacityAnimation: Animation? = isEntering
+            ? nil
+            : (reduceMotion ? .easeOut(duration: 0.09) : .easeOut(duration: 0.22))
+
+        // Outer Rind (Lemon Peel rim & Frosted Glass Backing)
         Circle()
             .strokeBorder(
                 Color(red: 1.0, green: 0.88, blue: 0.15).opacity(0.35),
@@ -250,18 +283,47 @@ public struct LemonRadialView: View {
             )
             .frame(width: geometry.outerRadius * 2.0 + 8.0, height: geometry.outerRadius * 2.0 + 8.0)
             .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
+            .scaleEffect((isEntering && !reduceMotion) ? 0.78 : 1.0)
+            .animation(chromeScaleAnimation, value: viewModel.visualPhase)
+            .opacity(isEntering ? 0.0 : 1.0)
+            .animation(chromeOpacityAnimation, value: viewModel.visualPhase)
 
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            let angles = geometry.sliceAngles(index: index, totalCount: items.count)
-            let isHovered = (viewModel.hoveredIndex == index)
-            let sliceOffset = isHovered ? geometry.hoverOffset(index: index, totalCount: items.count, distance: 6.0) : .zero
+            let display = geometry.displaySliceGeometry(
+                index: index,
+                totalCount: items.count,
+                hoveredIndex: activeHover,
+                reduceMotion: reduceMotion
+            )
+            let isHovered = (activeHover == index)
+            let targetOuterRadius: CGFloat = (isEntering && !reduceMotion)
+                ? CGFloat(geometry.innerRadius + 4.0)
+                : CGFloat(display.outerRadius)
+            let targetRadialLift: CGFloat = (isEntering && !reduceMotion)
+                ? 0.0
+                : CGFloat(display.radialLift)
+            let labelMidRadius: CGFloat = (CGFloat(display.innerRadius) + targetOuterRadius) / 2.0
+            let timing = RadialMenuGeometry.entranceTiming(index: index, totalCount: items.count)
+            let sliceBloomAnimation: Animation? = isEntering
+                ? nil
+                : (reduceMotion
+                    ? .easeOut(duration: 0.09)
+                    : .spring(response: timing.response, dampingFraction: 0.72).delay(timing.delay))
+            let sliceOpacityAnimation: Animation? = isEntering
+                ? nil
+                : (reduceMotion
+                    ? .easeOut(duration: 0.09)
+                    : .easeOut(duration: 0.20).delay(timing.delay))
+            let hoverAnimation: Animation = reduceMotion
+                ? .easeOut(duration: 0.09)
+                : .spring(response: 0.22, dampingFraction: 0.72)
 
             ZStack {
                 LemonSliceShape(
-                    startAngle: .degrees(angles.startDegrees),
-                    endAngle: .degrees(angles.endDegrees),
-                    innerRadius: CGFloat(geometry.innerRadius),
-                    outerRadius: CGFloat(geometry.outerRadius)
+                    startAngle: .degrees(display.startDegrees),
+                    endAngle: .degrees(display.endDegrees),
+                    innerRadius: CGFloat(display.innerRadius),
+                    outerRadius: targetOuterRadius
                 )
                 .fill(
                     isHovered
@@ -279,10 +341,10 @@ public struct LemonRadialView: View {
                 )
                 .overlay(
                     LemonSliceShape(
-                        startAngle: .degrees(angles.startDegrees),
-                        endAngle: .degrees(angles.endDegrees),
-                        innerRadius: CGFloat(geometry.innerRadius),
-                        outerRadius: CGFloat(geometry.outerRadius)
+                        startAngle: .degrees(display.startDegrees),
+                        endAngle: .degrees(display.endDegrees),
+                        innerRadius: CGFloat(display.innerRadius),
+                        outerRadius: targetOuterRadius
                     )
                     .stroke(
                         isHovered ? Color.white : Color.white.opacity(0.45),
@@ -290,38 +352,50 @@ public struct LemonRadialView: View {
                     )
                 )
 
-                let labelPos = geometry.labelPosition(index: index, totalCount: items.count, center: center)
+                // Label text placed at mid-point tracking animated angles and outer radius
                 Text(item.displayName)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundColor(isHovered ? Color.black.opacity(0.85) : Color.primary)
                     .shadow(color: isHovered ? .clear : Color.black.opacity(0.2), radius: 1, x: 0, y: 1)
-                    .position(labelPos)
+                    .scaleEffect((isEntering && !reduceMotion) ? 0.72 : 1.0)
+                    .modifier(AnimatableRadialLabelPosition(midDegrees: display.midDegrees, radius: labelMidRadius, center: center))
             }
-            .scaleEffect(isHovered ? 1.08 : 1.0, anchor: .center)
-            .offset(sliceOffset)
-            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: isHovered)
+            .animation(sliceBloomAnimation, value: viewModel.visualPhase)
+            .opacity(isEntering ? 0.0 : 1.0)
+            .animation(sliceOpacityAnimation, value: viewModel.visualPhase)
+            .modifier(AnimatablePolarOffset(midDegrees: display.midDegrees, distance: targetRadialLift))
+            .animation(hoverAnimation, value: activeHover)
         }
     }
 
     @ViewBuilder
     private func concentricLayersView(center: CGPoint, parentIndex: Int, subOptions: [SubSliceOption]) -> some View {
+        let reduceMotion = isReduceMotionEnabled
+        let hoverAnimation: Animation = reduceMotion
+            ? .easeOut(duration: 0.09)
+            : .spring(response: 0.22, dampingFraction: 0.72)
+
+        // Render inner layer
         mainSlicesView(center: center)
 
         ForEach(Array(subOptions.enumerated()), id: \.element.id) { subIndex, subOption in
-            let angles = geometry.concentricSubSliceAngles(
+            let display = geometry.displayConcentricSubSliceGeometry(
                 parentIndex: parentIndex,
                 parentTotalCount: items.count,
                 subIndex: subIndex,
-                subTotalCount: subOptions.count
+                subTotalCount: subOptions.count,
+                hoveredSubIndex: viewModel.hoveredSubIndex,
+                reduceMotion: reduceMotion
             )
             let isHovered = (viewModel.hoveredSubIndex == subIndex)
+            let labelRadius = CGFloat((display.innerRadius + display.outerRadius) / 2.0)
 
             ZStack {
                 LemonSliceShape(
-                    startAngle: .degrees(angles.startDegrees),
-                    endAngle: .degrees(angles.endDegrees),
-                    innerRadius: CGFloat(RadialMenuGeometry.defaultConcentricInnerRadius),
-                    outerRadius: CGFloat(RadialMenuGeometry.defaultConcentricOuterRadius)
+                    startAngle: .degrees(display.startDegrees),
+                    endAngle: .degrees(display.endDegrees),
+                    innerRadius: CGFloat(display.innerRadius),
+                    outerRadius: CGFloat(display.outerRadius)
                 )
                 .fill(
                     isHovered
@@ -348,23 +422,15 @@ public struct LemonRadialView: View {
                 )
                 .overlay(
                     LemonSliceShape(
-                        startAngle: .degrees(angles.startDegrees),
-                        endAngle: .degrees(angles.endDegrees),
-                        innerRadius: CGFloat(RadialMenuGeometry.defaultConcentricInnerRadius),
-                        outerRadius: CGFloat(RadialMenuGeometry.defaultConcentricOuterRadius)
+                        startAngle: .degrees(display.startDegrees),
+                        endAngle: .degrees(display.endDegrees),
+                        innerRadius: CGFloat(display.innerRadius),
+                        outerRadius: CGFloat(display.outerRadius)
                     )
                     .stroke(
                         isHovered ? Color.white : Color.white.opacity(0.55),
                         style: StrokeStyle(lineWidth: isHovered ? 2.5 : 1.5, lineJoin: .round)
                     )
-                )
-
-                let labelPos = geometry.concentricSubLabelPosition(
-                    parentIndex: parentIndex,
-                    parentTotalCount: items.count,
-                    subIndex: subIndex,
-                    subTotalCount: subOptions.count,
-                    center: center
                 )
 
                 VStack(spacing: 2) {
@@ -374,16 +440,20 @@ public struct LemonRadialView: View {
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                 }
                 .foregroundColor(isHovered ? Color.black : Color.primary)
-                .position(labelPos)
+                .modifier(AnimatableRadialLabelPosition(midDegrees: display.midDegrees, radius: labelRadius, center: center))
             }
-            .scaleEffect(isHovered ? 1.06 : 1.0, anchor: .center)
-            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: isHovered)
+            .modifier(AnimatablePolarOffset(midDegrees: display.midDegrees, distance: CGFloat(display.radialLift)))
+            .animation(hoverAnimation, value: viewModel.hoveredSubIndex)
         }
     }
 
     @ViewBuilder
     private func drillDownSubPieView(center: CGPoint, subOptions: [SubSliceOption]) -> some View {
         let totalCount = subOptions.count + 1
+        let reduceMotion = isReduceMotionEnabled
+        let hoverAnimation: Animation = reduceMotion
+            ? .easeOut(duration: 0.09)
+            : .spring(response: 0.22, dampingFraction: 0.72)
 
         Circle()
             .strokeBorder(
@@ -400,16 +470,21 @@ public struct LemonRadialView: View {
         ForEach(0..<totalCount, id: \.self) { index in
             let isBack = (index == subOptions.count)
             let option = isBack ? SubSliceOption.backSlice : subOptions[index]
-            let angles = geometry.sliceAngles(index: index, totalCount: totalCount)
+            let display = geometry.displaySliceGeometry(
+                index: index,
+                totalCount: totalCount,
+                hoveredIndex: viewModel.hoveredSubIndex,
+                reduceMotion: reduceMotion
+            )
             let isHovered = (viewModel.hoveredSubIndex == index)
-            let sliceOffset = isHovered ? geometry.hoverOffset(index: index, totalCount: totalCount, distance: 6.0) : .zero
+            let labelRadius = CGFloat((display.innerRadius + display.outerRadius) / 2.0)
 
             ZStack {
                 LemonSliceShape(
-                    startAngle: .degrees(angles.startDegrees),
-                    endAngle: .degrees(angles.endDegrees),
-                    innerRadius: CGFloat(geometry.innerRadius),
-                    outerRadius: CGFloat(geometry.outerRadius)
+                    startAngle: .degrees(display.startDegrees),
+                    endAngle: .degrees(display.endDegrees),
+                    innerRadius: CGFloat(display.innerRadius),
+                    outerRadius: CGFloat(display.outerRadius)
                 )
                 .fill(
                     isBack
@@ -431,10 +506,10 @@ public struct LemonRadialView: View {
                 )
                 .overlay(
                     LemonSliceShape(
-                        startAngle: .degrees(angles.startDegrees),
-                        endAngle: .degrees(angles.endDegrees),
-                        innerRadius: CGFloat(geometry.innerRadius),
-                        outerRadius: CGFloat(geometry.outerRadius)
+                        startAngle: .degrees(display.startDegrees),
+                        endAngle: .degrees(display.endDegrees),
+                        innerRadius: CGFloat(display.innerRadius),
+                        outerRadius: CGFloat(display.outerRadius)
                     )
                     .stroke(
                         isHovered ? Color.white : Color.white.opacity(0.45),
@@ -442,7 +517,6 @@ public struct LemonRadialView: View {
                     )
                 )
 
-                let labelPos = geometry.labelPosition(index: index, totalCount: totalCount, center: center)
                 VStack(spacing: 2) {
                     Image(systemName: option.systemImageName)
                         .font(.system(size: 14, weight: .bold))
@@ -450,17 +524,25 @@ public struct LemonRadialView: View {
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                 }
                 .foregroundColor(isHovered ? Color.white : Color.primary)
-                .position(labelPos)
+                .modifier(AnimatableRadialLabelPosition(midDegrees: display.midDegrees, radius: labelRadius, center: center))
             }
-            .scaleEffect(isHovered ? 1.08 : 1.0, anchor: .center)
-            .offset(sliceOffset)
-            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: isHovered)
+            .modifier(AnimatablePolarOffset(midDegrees: display.midDegrees, distance: CGFloat(display.radialLift)))
+            .animation(hoverAnimation, value: viewModel.hoveredSubIndex)
         }
     }
 
     @ViewBuilder
     private func centerHubView(center: CGPoint) -> some View {
         let hubRadius = CGFloat(geometry.innerRadius - 4.0)
+        let isEntering = (viewModel.visualPhase == .entering)
+        let reduceMotion = isReduceMotionEnabled
+        let chromeScaleAnimation: Animation? = isEntering
+            ? nil
+            : (reduceMotion ? .easeOut(duration: 0.09) : .spring(response: RadialMenuGeometry.entranceSliceResponse, dampingFraction: 0.74))
+        let chromeOpacityAnimation: Animation? = isEntering
+            ? nil
+            : (reduceMotion ? .easeOut(duration: 0.09) : .easeOut(duration: 0.22))
+
         ZStack {
             Circle()
                 .fill(.regularMaterial)
@@ -480,10 +562,12 @@ public struct LemonRadialView: View {
                             .foregroundColor(.primary)
                             .lineLimit(1)
                     } else if let sourceURL = effectiveSourceURLs.first {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: sourceURL.path))
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 20, height: 20)
+                        if let cachedSourceIcon {
+                            Image(nsImage: cachedSourceIcon)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 20, height: 20)
+                        }
                         Text(effectiveSourceURLs.count > 1 ? "\(effectiveSourceURLs.count) files" : sourceURL.lastPathComponent)
                             .font(.system(size: 9, weight: .medium, design: .rounded))
                             .foregroundColor(.secondary)
@@ -544,6 +628,10 @@ public struct LemonRadialView: View {
                 }
             }
         }
+        .scaleEffect((isEntering && !reduceMotion) ? 0.78 : 1.0)
+        .animation(chromeScaleAnimation, value: viewModel.visualPhase)
+        .opacity(isEntering ? 0.0 : 1.0)
+        .animation(chromeOpacityAnimation, value: viewModel.visualPhase)
     }
 
     private func handleEndedGesture(at location: CGPoint, center: CGPoint) {
@@ -616,5 +704,49 @@ public struct LemonRadialView: View {
                 }
             }
         }
+    }
+}
+
+/// Positions a slice label in polar coordinates so it smoothly rides animated radius/angle changes.
+private struct AnimatableRadialLabelPosition: ViewModifier, Animatable {
+    var midDegrees: Double
+    var radius: CGFloat
+    let center: CGPoint
+
+    var animatableData: AnimatablePair<Double, CGFloat> {
+        get { AnimatablePair(midDegrees, radius) }
+        set {
+            midDegrees = newValue.first
+            radius = newValue.second
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let rad = midDegrees * .pi / 180.0
+        let x = center.x + radius * CGFloat(cos(rad))
+        let y = center.y + radius * CGFloat(sin(rad))
+        return content.position(x: x, y: y)
+    }
+}
+
+/// Translates a slice wedge outward along its polar midpoint so radial lift animates smoothly with angle shifts.
+private struct AnimatablePolarOffset: ViewModifier, Animatable {
+    var midDegrees: Double
+    var distance: CGFloat
+
+    var animatableData: AnimatablePair<Double, CGFloat> {
+        get { AnimatablePair(midDegrees, distance) }
+        set {
+            midDegrees = newValue.first
+            distance = newValue.second
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let rad = midDegrees * .pi / 180.0
+        return content.offset(
+            x: distance * CGFloat(cos(rad)),
+            y: distance * CGFloat(sin(rad))
+        )
     }
 }

@@ -6,13 +6,23 @@ public struct LemonSliceShape: Shape, Sendable {
     public var innerRadius: CGFloat
     public var outerRadius: CGFloat
 
-    public var animatableData: AnimatablePair<Double, Double> {
+    public typealias AnimatableData = AnimatablePair<
+        AnimatablePair<Double, Double>,
+        AnimatablePair<CGFloat, CGFloat>
+    >
+
+    public var animatableData: AnimatableData {
         get {
-            AnimatablePair(startAngle.degrees, endAngle.degrees)
+            AnimatablePair(
+                AnimatablePair(startAngle.degrees, endAngle.degrees),
+                AnimatablePair(innerRadius, outerRadius)
+            )
         }
         set {
-            startAngle = Angle(degrees: newValue.first)
-            endAngle = Angle(degrees: newValue.second)
+            startAngle = Angle(degrees: newValue.first.first)
+            endAngle = Angle(degrees: newValue.first.second)
+            innerRadius = newValue.second.first
+            outerRadius = newValue.second.second
         }
     }
 
@@ -29,6 +39,11 @@ public struct LemonSliceShape: Shape, Sendable {
     }
 
     public func path(in rect: CGRect) -> Path {
+        guard outerRadius > innerRadius + 0.5,
+              endAngle.degrees > startAngle.degrees + 0.1 else {
+            return Path()
+        }
+
         var path = Path()
         let center = CGPoint(x: rect.midX, y: rect.midY)
 

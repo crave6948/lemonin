@@ -1116,7 +1116,11 @@ public final class GlobalDragMonitor: ObservableObject {
             }
         )
 
-        return overlayPanel.present(at: point)
+        dragTargetView.hostView.viewModel.prepareEntrance()
+        dragTargetView.hostView.layoutSubtreeIfNeeded()
+        let clampedCenter = overlayPanel.present(at: point, fadeIn: false)
+        dragTargetView.hostView.viewModel.startEntranceAnimation()
+        return clampedCenter
     }
 
     private func performTextConversion(text: String, target: TargetFormat) {

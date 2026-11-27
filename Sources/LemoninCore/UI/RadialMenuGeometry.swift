@@ -1,11 +1,55 @@
 import Foundation
 import CoreGraphics
 
+/// Computed visual geometry for rendering a slice with `H3 · Magnetic Neighbor Push` hover effects.
+public struct SliceDisplayGeometry: Equatable, Sendable {
+    public let startDegrees: Double
+    public let endDegrees: Double
+    public let midDegrees: Double
+    public let innerRadius: Double
+    public let outerRadius: Double
+    public let radialLift: Double
+
+    public init(
+        startDegrees: Double,
+        endDegrees: Double,
+        midDegrees: Double,
+        innerRadius: Double,
+        outerRadius: Double,
+        radialLift: Double
+    ) {
+        self.startDegrees = startDegrees
+        self.endDegrees = endDegrees
+        self.midDegrees = midDegrees
+        self.innerRadius = innerRadius
+        self.outerRadius = outerRadius
+        self.radialLift = radialLift
+    }
+}
+
+/// Mathematical geometry calculator for polar coordinates, angles, and layout in the lemon radial menu.
 public struct RadialMenuGeometry: Sendable {
     public static let defaultLayer1OuterRadius: Double = 110.0
     public static let defaultConcentricInnerRadius: Double = 116.0
     public static let defaultConcentricOuterRadius: Double = 168.0
     public static let defaultOverlaySize: Double = 380.0
+    public static let entranceMinDuration: Double = 0.50
+    public static let entranceMaxDuration: Double = 0.75
+    public static let entranceSliceResponse: Double = 0.50
+    public static let entranceMaxTotalStagger: Double = 0.22
+    public static let entranceMaxPerSliceDelay: Double = 0.045
+
+    /// Computes per-slice stagger delay, spring response, and total opening duration in `[0.50s, 0.75s]`.
+    public static func entranceTiming(index: Int, totalCount: Int) -> (delay: Double, response: Double, totalDuration: Double) {
+        let count = max(1, totalCount)
+        let safeIndex = max(0, min(index, count - 1))
+        let perSliceDelay: Double = count <= 1
+            ? 0.0
+            : min(entranceMaxPerSliceDelay, entranceMaxTotalStagger / Double(count - 1))
+        let delay = Double(safeIndex) * perSliceDelay
+        let totalDuration = Double(count - 1) * perSliceDelay + entranceSliceResponse
+        return (delay: delay, response: entranceSliceResponse, totalDuration: totalDuration)
+    }
 
     public let outerRadius: Double
     public let innerRadius: Double
@@ -169,5 +213,120 @@ public struct RadialMenuGeometry: Sendable {
         let x = center.x + CGFloat(midRadius * cos(midRad))
         let y = center.y + CGFloat(midRadius * sin(midRad))
         return CGPoint(x: x, y: y)
+    }
+
+    // MARK: - H3 · Magnetic Neighbor Push Display Geometry
+
+    /// Computes visual display geometry for a ring slice with `H3 · Magnetic Neighbor Push` hover effects.
+    /// Hit-testing remains anchored to unshifted `sliceAngles(index:totalCount:)`.
+    public func displaySliceGeometry(
+        index: Int,
+        totalCount: Int,
+        hoveredIndex: Int?,
+        reduceMotion: Bool = false
+    ) -> SliceDisplayGeometry {
+        let base = sliceAngles(index: index, totalCount: totalCount)
+        guard totalCount > 0 else {
+            return SliceDisplayGeometry(
+                startDegrees: base.startDegrees,
+                endDegrees: base.endDegrees,
+                midDegrees: base.midDegrees,
+                innerRadius: innerRadius,
+                outerRadius: outerRadius,
+                radialLift: 0.0
+            )
+        }
+
+        let safeIndex = max(0, min(index, totalCount - 1))
+        guard !reduceMotion,
+              let activeHover = hoveredIndex,
+              activeHover >= 0,
+              activeHover < totalCount else {
+            return SliceDisplayGeometry(
+                startDegrees: base.startDegrees,
+                endDegrees: base.endDegrees,
+                midDegrees: base.midDegrees,
+                innerRadius: innerRadius,
+                outerRadius: outerRadius,
+                radialLift: 0.0
+            )
+        }
+
+        var startShift = 0.0
+        var endShift = 0.0
+        var displayOuterRadius = outerRadius
+        var radialLift = 0.0
+
+        if safeIndex == activeHover {
+            displayOuterRadius += 8.0
+            radialLift = 4.0
+            if totalCount >= 2 {
+                startShift = -2.5
+                endShift = 2.5
+            }
+        } else if totalCount == 2 {
+            // Symmetric compression on the opposite slice when N == 2 so prev/next never collide.
+            startShift = 2.5
+            endShift = -2.5
+        } else if totalCount >= 3 {
+            let prevNeighbor = (activeHover - 1 + totalCount) % totalCount
+            let nextNeighbor = (activeHover + 1) % totalCount
+            if safeIndex == nextNeighbor {
+                startShift = 2.6
+                endShift = 0.6
+            } else if safeIndex == prevNeighbor {
+                startShift = -0.6
+                endShift = -2.6
+            }
+        }
+
+        let start = base.startDegrees + startShift
+        let end = base.endDegrees + endShift
+        let mid = (start + end) / 2.0
+
+        return SliceDisplayGeometry(
+            startDegrees: start,
+            endDegrees: end,
+            midDegrees: mid,
+            innerRadius: innerRadius,
+            outerRadius: displayOuterRadius,
+            radialLift: radialLift
+        )
+    }
+
+    /// Computes visual display geometry for a concentric outer sub-slice without angular neighbor push.
+    public func displayConcentricSubSliceGeometry(
+        parentIndex: Int,
+        parentTotalCount: Int,
+        subIndex: Int,
+        subTotalCount: Int,
+        hoveredSubIndex: Int?,
+        outerInnerRadius: Double = RadialMenuGeometry.defaultConcentricInnerRadius,
+        outerOuterRadius: Double = RadialMenuGeometry.defaultConcentricOuterRadius,
+        reduceMotion: Bool = false
+    ) -> SliceDisplayGeometry {
+        let base = concentricSubSliceAngles(
+            parentIndex: parentIndex,
+            parentTotalCount: parentTotalCount,
+            subIndex: subIndex,
+            subTotalCount: subTotalCount
+        )
+
+        let isHovered = !reduceMotion
+            && hoveredSubIndex == subIndex
+            && subIndex >= 0
+            && subIndex < subTotalCount
+
+        let displayOuterRadius = isHovered ? (outerOuterRadius + 6.0) : outerOuterRadius
+        let radialLift = isHovered ? 2.0 : 0.0
+
+        return SliceDisplayGeometry(
+            startDegrees: base.startDegrees,
+            endDegrees: base.endDegrees,
+            midDegrees: base.midDegrees,
+            innerRadius: outerInnerRadius,
+            outerRadius: displayOuterRadius,
+            radialLift: radialLift
+        )
     }
 }

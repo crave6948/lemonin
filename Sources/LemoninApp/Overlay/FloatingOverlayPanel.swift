@@ -28,8 +28,11 @@ public final class FloatingOverlayPanel: NSPanel {
     private var isDismissing: Bool = false
     private var pendingDismissCompletions: [@MainActor @Sendable () -> Void] = []
 
+    /// Positions and presents the panel centered at `screenPoint`.
+    /// When `fadeIn` is `false`, `alphaValue` is set to `1.0` immediately so SwiftUI drives entrance opacity and bloom.
+    /// Returns the clamped center point of the window in screen coordinates.
     @discardableResult
-    public func present(at screenPoint: CGPoint) -> CGPoint {
+    public func present(at screenPoint: CGPoint, fadeIn: Bool = true) -> CGPoint {
         presentationSessionID += 1
         isDismissing = false
         pendingDismissCompletions.removeAll()
@@ -48,13 +51,19 @@ public final class FloatingOverlayPanel: NSPanel {
         }
 
         setFrameOrigin(NSPoint(x: originX, y: originY))
-        alphaValue = 0.0
-        orderFrontRegardless()
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.15
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            animator().alphaValue = 1.0
+        if fadeIn {
+            alphaValue = 0.0
+            orderFrontRegardless()
+            let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.09 : 0.15
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = duration
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().alphaValue = 1.0
+            }
+        } else {
+            alphaValue = 1.0
+            orderFrontRegardless()
         }
 
         return CGPoint(x: originX + (panelWidth / 2.0), y: originY + (panelHeight / 2.0))
