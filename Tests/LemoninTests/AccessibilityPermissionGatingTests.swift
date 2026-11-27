@@ -58,6 +58,7 @@ public enum AccessibilityPermissionGatingTests {
         try await testSettingsViewModelPollingUpdatesAndAvoidsRedundantProbes()
         try await testStopCleansUpObserversOverlayAndPreventsRestartOnNotifications()
         try testRequestActionsDelegateToPermissionProvider()
+        try await testDidBecomeActiveMidDragPreservesShiftAndDismissesOnRelease()
 
         print("  ✔ AccessibilityPermissionGatingTests passed.")
     }
@@ -443,5 +444,64 @@ public enum AccessibilityPermissionGatingTests {
 
         assert(mockPerms.requestAccessibilityCallCount == 1, "requestAccessibility must call permissionProvider.requestAccessibilityPrompt()")
         assert(mockPerms.requestInputMonitoringCallCount == 1, "requestInputMonitoring must call permissionProvider.requestInputMonitoring()")
+    }
+
+    private static func testDidBecomeActiveMidDragPreservesShiftAndDismissesOnRelease() async throws {
+        let (prefs, suite, tempDir) = makeIsolatedPreferences()
+        defer { cleanupPreferences(suiteName: suite, tempDir: tempDir) }
+
+        let mockPerms = MockPermissionProvider(
+            isAccessibilityTrusted: true,
+            isInputMonitoringGranted: true,
+            isEventTapProbeAvailable: true
+        )
+        let monitor = GlobalDragMonitor(
+            preferences: prefs,
+            workspaceManager: MockWorkspaceManager(),
+            permissionProvider: mockPerms,
+            accessibilityNotificationName: makeTestNotificationName(),
+            accessibilityRefreshDelayNanoseconds: 20_000_000
+        )
+        defer { monitor.stop() }
+
+        monitor.start()
+
+        // Simulate an active Shift-drag overlay in default Shift mode (no CGEventTap installed).
+        let sampleFile = URL(fileURLWithPath: "/tmp/sample.mp4")
+        let center = CGPoint(x: 240, y: 240)
+        monitor.stateMachine.handleDragStarted(fileURLs: [sampleFile], isTriggerActive: true, mouseLocation: center)
+        _ = monitor.overlayPanel.present(at: center)
+        monitor.handlePassiveFlagsChanged(
+            keyCode: TriggerKey.leftShift.keyCode,
+            flagsRawValue: ModifierFlagsMask.shift | ModifierFlagsMask.deviceLeftShift,
+            isLeftMouseDown: true
+        )
+        assert(monitor.isTriggerCurrentlyActive, "Shift trigger should be active while held")
+        assert(monitor.stateMachine.isOverlayActive, "State machine should be in active overlay")
+        assert(monitor.overlayPanel.isVisible, "Overlay panel should be visible")
+
+        // Simulate macOS drag spring-loading activating Lemonin mid-drag.
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        assert(
+            monitor.isTriggerCurrentlyActive,
+            "didBecomeActiveNotification in default Shift mode must NOT reset active Shift trigger state"
+        )
+        assert(monitor.stateMachine.isOverlayActive, "Overlay should remain active while Shift is still held")
+
+        // Simulate releasing Shift mid-drag -> overlay must dismiss cleanly.
+        monitor.handlePassiveFlagsChanged(
+            keyCode: TriggerKey.leftShift.keyCode,
+            flagsRawValue: 0,
+            isLeftMouseDown: true
+        )
+        assert(!monitor.isTriggerCurrentlyActive, "Shift trigger should deactivate on release")
+        assert(!monitor.stateMachine.isOverlayActive, "Releasing Shift after didBecomeActive must deactivate overlay state")
+        assert(monitor.overlayPanel.ignoresMouseEvents, "Dismissing mid-drag must disable overlay hit-testing immediately")
+
+        // Wait for the 0.12s fade-out animation to order the panel out.
+        try await Task.sleep(nanoseconds: 250_000_000)
+        assert(!monitor.overlayPanel.isVisible, "Overlay panel must order out after Shift release")
     }
 }

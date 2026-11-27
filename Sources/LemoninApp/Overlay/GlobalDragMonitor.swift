@@ -40,7 +40,7 @@ public final class GlobalDragMonitor: ObservableObject {
     public let preferences: AppPreferences
     public let workspaceManager: any WorkspaceManaging
     public let permissionProvider: any PermissionProviding
-    public private(set) var stateMachine = DragSessionStateMachine()
+    public package(set) var stateMachine = DragSessionStateMachine()
 
     @Published public private(set) var permissionStatus: TriggerPermissionStatus
     public private(set) var isMouseMonitoringActive: Bool = false
@@ -70,7 +70,7 @@ public final class GlobalDragMonitor: ObservableObject {
     private var cachedPayload: DragPayload? = nil
     private var dragSourceApplication: NSRunningApplication? = nil
     private var triggerMatcher = TriggerKeyMatcher()
-    private var isTriggerCurrentlyActive: Bool = false
+    package var isTriggerCurrentlyActive: Bool = false
     private var suppressedKeyCodes: Set<UInt16> = []
 
     /// Active recording callbacks installed while Settings is capturing a new custom keybind.
@@ -560,7 +560,11 @@ public final class GlobalDragMonitor: ObservableObject {
         if needsTap {
             _ = ensureEventTapInstalled()
         } else {
-            teardownEventTap()
+            // Only tear down if an event tap is actually installed; unconditional teardown in default Shift mode
+            // wipes `triggerMatcher` and `isTriggerCurrentlyActive` when drag spring-loading activates the app.
+            if eventTap != nil || eventTapRunLoopSource != nil || isEventTapActive {
+                teardownEventTap()
+            }
             eventTapFailed = false
             lastEventTapError = nil
         }
@@ -887,20 +891,28 @@ public final class GlobalDragMonitor: ObservableObject {
     }
 
     private func handlePassiveFlagsChanged(_ event: NSEvent) {
-        triggerMatcher.handleFlagsChanged(
+        handlePassiveFlagsChanged(
             keyCode: event.keyCode,
-            flagsRawValue: UInt64(event.modifierFlags.rawValue)
+            flagsRawValue: UInt64(event.modifierFlags.rawValue),
+            isLeftMouseDown: (NSEvent.pressedMouseButtons & 1) != 0
+        )
+    }
+
+    package func handlePassiveFlagsChanged(keyCode: UInt16, flagsRawValue: UInt64, isLeftMouseDown: Bool) {
+        triggerMatcher.handleFlagsChanged(
+            keyCode: keyCode,
+            flagsRawValue: flagsRawValue
         )
         let triggerNowActive = triggerMatcher.isTriggered(for: effectiveTriggerConfig)
-        let isLeftMouseDown = (NSEvent.pressedMouseButtons & 1) != 0
         handleTriggerStateTransition(isNowActive: triggerNowActive, isLeftMouseDown: isLeftMouseDown, deferUI: false)
     }
 
     private func handleTriggerStateTransition(isNowActive: Bool, isLeftMouseDown: Bool, deferUI: Bool) {
-        guard isNowActive != isTriggerCurrentlyActive else { return }
+        let wasActive = isTriggerCurrentlyActive
         isTriggerCurrentlyActive = isNowActive
 
         if isNowActive {
+            guard !wasActive else { return }
             // Ensure left mouse button is actively held down
             guard isLeftMouseDown else { return }
             if deferUI {
