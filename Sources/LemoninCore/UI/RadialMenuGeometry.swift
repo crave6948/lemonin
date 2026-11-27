@@ -37,6 +37,16 @@ public struct RadialMenuGeometry: Sendable {
     public static let entranceSliceResponse: Double = 0.50
     public static let entranceMaxTotalStagger: Double = 0.22
     public static let entranceMaxPerSliceDelay: Double = 0.045
+    public static let minimumVisibleLabelSpanDegrees: Double = 14.0
+
+    public static func drillDownSliceIdentity(pageIndex: Int, optionID: String) -> String {
+        "\(pageIndex)_\(optionID)"
+    }
+
+    public static func shouldShowSliceLabel(currentSpanDegrees: Double, unfoldedSpanDegrees: Double) -> Bool {
+        let threshold = min(minimumVisibleLabelSpanDegrees, unfoldedSpanDegrees * 0.65)
+        return currentSpanDegrees >= max(0.5, threshold)
+    }
 
     /// Computes per-slice stagger delay, spring response, and total opening duration in `[0.50s, 0.75s]`.
     public static func entranceTiming(index: Int, totalCount: Int) -> (delay: Double, response: Double, totalDuration: Double) {
@@ -326,6 +336,83 @@ public struct RadialMenuGeometry: Sendable {
             innerRadius: outerInnerRadius,
             outerRadius: displayOuterRadius,
             radialLift: radialLift
+        )
+    }
+
+    // MARK: - S2 · Angular Fan Unfold & Clockwise Sweep Geometry
+
+    /// Computes concentric sub-slice geometry interpolated from its parent midpoint for `S2 · Angular Fan Unfold`.
+    public func fannedConcentricSubSliceGeometry(
+        parentIndex: Int,
+        parentTotalCount: Int,
+        subIndex: Int,
+        subTotalCount: Int,
+        hoveredSubIndex: Int?,
+        fanProgress: Double,
+        outerInnerRadius: Double = RadialMenuGeometry.defaultConcentricInnerRadius,
+        outerOuterRadius: Double = RadialMenuGeometry.defaultConcentricOuterRadius,
+        reduceMotion: Bool = false
+    ) -> SliceDisplayGeometry {
+        let display = displayConcentricSubSliceGeometry(
+            parentIndex: parentIndex,
+            parentTotalCount: parentTotalCount,
+            subIndex: subIndex,
+            subTotalCount: subTotalCount,
+            hoveredSubIndex: hoveredSubIndex,
+            outerInnerRadius: outerInnerRadius,
+            outerOuterRadius: outerOuterRadius,
+            reduceMotion: reduceMotion
+        )
+        if reduceMotion {
+            return display
+        }
+
+        let t = min(1.0, max(0.0, fanProgress))
+        let parentMid = sliceAngles(index: parentIndex, totalCount: parentTotalCount).midDegrees
+        let start = parentMid + (display.startDegrees - parentMid) * t
+        let end = parentMid + (display.endDegrees - parentMid) * t
+        let mid = (start + end) / 2.0
+
+        return SliceDisplayGeometry(
+            startDegrees: start,
+            endDegrees: end,
+            midDegrees: mid,
+            innerRadius: display.innerRadius,
+            outerRadius: display.outerRadius,
+            radialLift: display.radialLift * t
+        )
+    }
+
+    /// Computes drill-down sub-pie slice geometry swept clockwise from `startDegrees` for `S2 · Angular Fan Unfold`.
+    public func sweptDrillDownSliceGeometry(
+        index: Int,
+        totalCount: Int,
+        hoveredIndex: Int?,
+        sweepProgress: Double,
+        reduceMotion: Bool = false
+    ) -> SliceDisplayGeometry {
+        let display = displaySliceGeometry(
+            index: index,
+            totalCount: totalCount,
+            hoveredIndex: hoveredIndex,
+            reduceMotion: reduceMotion
+        )
+        if reduceMotion {
+            return display
+        }
+
+        let t = min(1.0, max(0.0, sweepProgress))
+        let start = display.startDegrees
+        let end = start + (display.endDegrees - start) * t
+        let mid = (start + end) / 2.0
+
+        return SliceDisplayGeometry(
+            startDegrees: start,
+            endDegrees: end,
+            midDegrees: mid,
+            innerRadius: display.innerRadius,
+            outerRadius: display.outerRadius,
+            radialLift: display.radialLift * t
         )
     }
 }

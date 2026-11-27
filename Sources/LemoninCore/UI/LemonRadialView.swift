@@ -1,6 +1,19 @@
 import SwiftUI
 import AppKit
 
+/// Frozen snapshot of concentric outer sub-slices used to animate `S2` fold-back after synchronous exit to `.main`.
+public struct ConcentricSubLayerSnapshot: Equatable, Sendable {
+    public let parentIndex: Int
+    public let subOptions: [SubSliceOption]
+    public let pageIndex: Int
+
+    public init(parentIndex: Int, subOptions: [SubSliceOption], pageIndex: Int) {
+        self.parentIndex = parentIndex
+        self.subOptions = subOptions
+        self.pageIndex = pageIndex
+    }
+}
+
 @MainActor
 public struct LemonRadialView: View {
     public let items: [LemonSliceItem]
@@ -17,6 +30,8 @@ public struct LemonRadialView: View {
 
     @ObservedObject public var viewModel: LemonRadialViewModel
     @Environment(\.accessibilityReduceMotion) private var envReduceMotion
+
+    @StateObject private var transition = SubLayerTransitionDriver()
 
     private var isReduceMotionEnabled: Bool {
         if let override = viewModel.reduceMotionOverride {
@@ -197,17 +212,54 @@ public struct LemonRadialView: View {
     public var body: some View {
         GeometryReader { proxy in
             let center = CGPoint(x: proxy.size.width / 2.0, y: proxy.size.height / 2.0)
+            let reduceMotion = isReduceMotionEnabled
+            let isDrillDownSubLayer: Bool = {
+                if case .subLayer = viewModel.navigationLevel, viewModel.radialStyle == .drillDown {
+                    return true
+                }
+                return false
+            }()
 
             ZStack {
-                switch viewModel.navigationLevel {
-                case .main:
-                    mainSlicesView(center: center)
+                outerRindView()
 
-                case .subLayer(let parentIndex, _, let subOptions, _, _):
+                mainSlicesView(center: center)
+                    .scaleEffect((isDrillDownSubLayer && !reduceMotion) ? 0.72 : 1.0)
+                    .opacity(isDrillDownSubLayer ? 0.0 : 1.0)
+                    .animation(
+                        reduceMotion ? .easeOut(duration: 0.09) : .spring(response: 0.24, dampingFraction: 0.80),
+                        value: isDrillDownSubLayer
+                    )
+                    .allowsHitTesting(!isDrillDownSubLayer)
+
+                if let outgoing = transition.outgoingConcentricSnapshot {
+                    concentricSubSlicesView(
+                        center: center,
+                        parentIndex: outgoing.parentIndex,
+                        subOptions: outgoing.subOptions,
+                        pageIndex: outgoing.pageIndex,
+                        fanProgress: transition.outgoingConcentricFanProgress,
+                        isOutgoing: true
+                    )
+                    .allowsHitTesting(false)
+                }
+
+                if case .subLayer(let parentIndex, _, let subOptions, let pageIndex, _) = viewModel.navigationLevel {
                     if viewModel.radialStyle == .concentric {
-                        concentricLayersView(center: center, parentIndex: parentIndex, subOptions: subOptions)
+                        concentricSubSlicesView(
+                            center: center,
+                            parentIndex: parentIndex,
+                            subOptions: subOptions,
+                            pageIndex: pageIndex,
+                            fanProgress: transition.activeConcentricFanProgress,
+                            isOutgoing: false
+                        )
                     } else {
-                        drillDownSubPieView(center: center, subOptions: subOptions)
+                        drillDownSubPieView(
+                            center: center,
+                            subOptions: subOptions,
+                            pageIndex: pageIndex
+                        )
                     }
                 }
 
@@ -215,6 +267,26 @@ public struct LemonRadialView: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .contentShape(Circle())
+            .onAppear {
+                transition.previousNavigationLevel = viewModel.navigationLevel
+            }
+            .onChange(of: viewModel.visualPhase) { newPhase in
+                if newPhase == .entering {
+                    transition.resetForEntrance()
+                }
+            }
+            .onChange(of: viewModel.navigationLevel) { newLevel in
+                transition.handleNavigationLevelChange(
+                    from: transition.previousNavigationLevel,
+                    to: newLevel,
+                    radialStyle: viewModel.radialStyle,
+                    reduceMotion: isReduceMotionEnabled
+                )
+                transition.previousNavigationLevel = newLevel
+            }
+            .onDisappear {
+                transition.cancelOutgoingCleanup()
+            }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
@@ -258,10 +330,9 @@ public struct LemonRadialView: View {
     }
 
     @ViewBuilder
-    private func mainSlicesView(center: CGPoint) -> some View {
+    private func outerRindView() -> some View {
         let isEntering = (viewModel.visualPhase == .entering)
         let reduceMotion = isReduceMotionEnabled
-        let activeHover = activeMainHoverIndex
         let chromeScaleAnimation: Animation? = isEntering
             ? nil
             : (reduceMotion ? .easeOut(duration: 0.09) : .spring(response: RadialMenuGeometry.entranceSliceResponse, dampingFraction: 0.74))
@@ -284,6 +355,13 @@ public struct LemonRadialView: View {
             .animation(chromeScaleAnimation, value: viewModel.visualPhase)
             .opacity(isEntering ? 0.0 : 1.0)
             .animation(chromeOpacityAnimation, value: viewModel.visualPhase)
+    }
+
+    @ViewBuilder
+    private func mainSlicesView(center: CGPoint) -> some View {
+        let isEntering = (viewModel.visualPhase == .entering)
+        let reduceMotion = isReduceMotionEnabled
+        let activeHover = activeMainHoverIndex
 
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             let display = geometry.displaySliceGeometry(
@@ -376,25 +454,53 @@ public struct LemonRadialView: View {
     }
 
     @ViewBuilder
-    private func concentricLayersView(center: CGPoint, parentIndex: Int, subOptions: [SubSliceOption]) -> some View {
+    private func concentricSubSlicesView(
+        center: CGPoint,
+        parentIndex: Int,
+        subOptions: [SubSliceOption],
+        pageIndex: Int,
+        fanProgress: Double,
+        isOutgoing: Bool
+    ) -> some View {
         let reduceMotion = isReduceMotionEnabled
+        let hoveredSubIndex = isOutgoing ? nil : viewModel.hoveredSubIndex
         let hoverAnimation: Animation = reduceMotion
             ? .easeOut(duration: 0.09)
             : .spring(response: 0.22, dampingFraction: 0.72)
+        let entries = subOptions.enumerated().map { idx, opt in
+            ConcentricSliceEntry(
+                id: "\(isOutgoing ? "out" : "in")_\(parentIndex)_\(pageIndex)_\(opt.id)",
+                index: idx,
+                option: opt
+            )
+        }
 
-        mainSlicesView(center: center)
-
-        ForEach(Array(subOptions.enumerated()), id: \.element.id) { subIndex, subOption in
-            let display = geometry.displayConcentricSubSliceGeometry(
+        ForEach(entries) { entry in
+            let subIndex = entry.index
+            let subOption = entry.option
+            let display = geometry.fannedConcentricSubSliceGeometry(
                 parentIndex: parentIndex,
                 parentTotalCount: items.count,
                 subIndex: subIndex,
                 subTotalCount: subOptions.count,
-                hoveredSubIndex: viewModel.hoveredSubIndex,
+                hoveredSubIndex: hoveredSubIndex,
+                fanProgress: fanProgress,
                 reduceMotion: reduceMotion
             )
-            let isHovered = (viewModel.hoveredSubIndex == subIndex)
+            let unfolded = geometry.displayConcentricSubSliceGeometry(
+                parentIndex: parentIndex,
+                parentTotalCount: items.count,
+                subIndex: subIndex,
+                subTotalCount: subOptions.count,
+                hoveredSubIndex: hoveredSubIndex,
+                reduceMotion: reduceMotion
+            )
+            let isHovered = (hoveredSubIndex == subIndex)
             let labelRadius = CGFloat((display.innerRadius + display.outerRadius) / 2.0)
+            let showLabel = RadialMenuGeometry.shouldShowSliceLabel(
+                currentSpanDegrees: display.endDegrees - display.startDegrees,
+                unfoldedSpanDegrees: unfolded.endDegrees - unfolded.startDegrees
+            )
 
             ZStack {
                 LemonSliceShape(
@@ -439,7 +545,8 @@ public struct LemonRadialView: View {
                     )
                 )
 
-                if let dwell = viewModel.activeDwell,
+                if !isOutgoing,
+                   let dwell = viewModel.activeDwell,
                    dwell.target == .concentricSubSlice(index: subIndex, action: subOption.action) {
                     DwellRimArcOverlay(
                         dwell: dwell,
@@ -456,37 +563,45 @@ public struct LemonRadialView: View {
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                 }
                 .foregroundColor(isHovered ? Color.black : Color.primary)
+                .opacity(showLabel ? 1.0 : 0.0)
                 .modifier(AnimatableRadialLabelPosition(midDegrees: display.midDegrees, radius: labelRadius, center: center))
             }
+            .opacity(fanProgress)
             .modifier(AnimatablePolarOffset(midDegrees: display.midDegrees, distance: CGFloat(display.radialLift)))
-            .animation(hoverAnimation, value: viewModel.hoveredSubIndex)
+            .animation(hoverAnimation, value: hoveredSubIndex)
         }
     }
 
     @ViewBuilder
-    private func drillDownSubPieView(center: CGPoint, subOptions: [SubSliceOption]) -> some View {
+    private func drillDownSubPieView(center: CGPoint, subOptions: [SubSliceOption], pageIndex: Int) -> some View {
         let totalCount = subOptions.count + 1
         let reduceMotion = isReduceMotionEnabled
         let hoverAnimation: Animation = reduceMotion
             ? .easeOut(duration: 0.09)
             : .spring(response: 0.22, dampingFraction: 0.72)
-
-        Circle()
-            .strokeBorder(
-                Color(red: 1.0, green: 0.88, blue: 0.15).opacity(0.35),
-                lineWidth: 4
+        let entries = (0..<totalCount).map { idx -> DrillDownSliceEntry in
+            let isBack = (idx == subOptions.count)
+            let option = isBack ? SubSliceOption.backSlice : subOptions[idx]
+            return DrillDownSliceEntry(
+                id: RadialMenuGeometry.drillDownSliceIdentity(pageIndex: pageIndex, optionID: option.id),
+                index: idx,
+                isBack: isBack,
+                option: option
             )
-            .background(
-                Circle()
-                    .fill(.ultraThinMaterial)
-            )
-            .frame(width: geometry.outerRadius * 2.0 + 8.0, height: geometry.outerRadius * 2.0 + 8.0)
-            .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
+        }
 
-        ForEach(0..<totalCount, id: \.self) { index in
-            let isBack = (index == subOptions.count)
-            let option = isBack ? SubSliceOption.backSlice : subOptions[index]
-            let display = geometry.displaySliceGeometry(
+        ForEach(entries) { entry in
+            let index = entry.index
+            let isBack = entry.isBack
+            let option = entry.option
+            let display = geometry.sweptDrillDownSliceGeometry(
+                index: index,
+                totalCount: totalCount,
+                hoveredIndex: viewModel.hoveredSubIndex,
+                sweepProgress: transition.drillDownSweepProgress,
+                reduceMotion: reduceMotion
+            )
+            let unfolded = geometry.displaySliceGeometry(
                 index: index,
                 totalCount: totalCount,
                 hoveredIndex: viewModel.hoveredSubIndex,
@@ -494,6 +609,13 @@ public struct LemonRadialView: View {
             )
             let isHovered = (viewModel.hoveredSubIndex == index)
             let labelRadius = CGFloat((display.innerRadius + display.outerRadius) / 2.0)
+            let showLabel = RadialMenuGeometry.shouldShowSliceLabel(
+                currentSpanDegrees: display.endDegrees - display.startDegrees,
+                unfoldedSpanDegrees: unfolded.endDegrees - unfolded.startDegrees
+            )
+            let sweepAnimation: Animation = reduceMotion
+                ? .easeOut(duration: 0.09)
+                : .easeOut(duration: 0.22).delay(Double(index) * 0.025)
 
             ZStack {
                 LemonSliceShape(
@@ -552,8 +674,11 @@ public struct LemonRadialView: View {
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                 }
                 .foregroundColor(isHovered ? Color.white : Color.primary)
+                .opacity(showLabel ? 1.0 : 0.0)
                 .modifier(AnimatableRadialLabelPosition(midDegrees: display.midDegrees, radius: labelRadius, center: center))
             }
+            .opacity(transition.drillDownSweepProgress)
+            .animation(sweepAnimation, value: transition.drillDownSweepProgress)
             .modifier(AnimatablePolarOffset(midDegrees: display.midDegrees, distance: CGFloat(display.radialLift)))
             .animation(hoverAnimation, value: viewModel.hoveredSubIndex)
         }
@@ -812,5 +937,141 @@ private struct DwellRimArcOverlay: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+private struct ConcentricSliceEntry: Identifiable {
+    let id: String
+    let index: Int
+    let option: SubSliceOption
+}
+
+private struct DrillDownSliceEntry: Identifiable {
+    let id: String
+    let index: Int
+    let isBack: Bool
+    let option: SubSliceOption
+}
+
+@MainActor
+private final class SubLayerTransitionDriver: ObservableObject, Sendable {
+    var previousNavigationLevel: RadialNavigationLevel = .main
+    var transitionGeneration: UInt64 = 0
+    @Published var activeConcentricFanProgress: Double = 1.0
+    @Published var outgoingConcentricSnapshot: ConcentricSubLayerSnapshot? = nil
+    @Published var outgoingConcentricFanProgress: Double = 1.0
+    @Published var drillDownSweepProgress: Double = 1.0
+    private var outgoingCleanupTask: Task<Void, Never>? = nil
+
+    isolated deinit {
+        outgoingCleanupTask?.cancel()
+        outgoingCleanupTask = nil
+    }
+
+    func resetForEntrance() {
+        transitionGeneration &+= 1
+        outgoingCleanupTask?.cancel()
+        outgoingCleanupTask = nil
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            outgoingConcentricSnapshot = nil
+            activeConcentricFanProgress = 1.0
+            outgoingConcentricFanProgress = 1.0
+            drillDownSweepProgress = 1.0
+        }
+    }
+
+    func cancelOutgoingCleanup() {
+        outgoingCleanupTask?.cancel()
+        outgoingCleanupTask = nil
+        outgoingConcentricSnapshot = nil
+    }
+
+    func handleNavigationLevelChange(
+        from oldLevel: RadialNavigationLevel,
+        to newLevel: RadialNavigationLevel,
+        radialStyle: RadialMenuStyle,
+        reduceMotion: Bool
+    ) {
+        transitionGeneration &+= 1
+        let generation = transitionGeneration
+        outgoingCleanupTask?.cancel()
+        outgoingCleanupTask = nil
+
+        switch (oldLevel, newLevel) {
+        case (_, .subLayer):
+            outgoingConcentricSnapshot = nil
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            if radialStyle == .concentric {
+                withTransaction(tx) {
+                    activeConcentricFanProgress = 0.0
+                }
+                RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.transitionGeneration == generation else { return }
+                        let anim: Animation = reduceMotion
+                            ? .easeOut(duration: 0.09)
+                            : .spring(response: 0.24, dampingFraction: 0.76)
+                        withAnimation(anim) {
+                            self.activeConcentricFanProgress = 1.0
+                        }
+                    }
+                }
+            } else {
+                withTransaction(tx) {
+                    drillDownSweepProgress = 0.0
+                }
+                RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.transitionGeneration == generation else { return }
+                        let anim: Animation = reduceMotion
+                            ? .easeOut(duration: 0.09)
+                            : .easeOut(duration: 0.22)
+                        withAnimation(anim) {
+                            self.drillDownSweepProgress = 1.0
+                        }
+                    }
+                }
+            }
+
+        case (.subLayer(let oldParent, _, let oldOptions, let oldPage, _), .main):
+            guard radialStyle == .concentric else {
+                outgoingConcentricSnapshot = nil
+                return
+            }
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                outgoingConcentricSnapshot = ConcentricSubLayerSnapshot(
+                    parentIndex: oldParent,
+                    subOptions: oldOptions,
+                    pageIndex: oldPage
+                )
+                outgoingConcentricFanProgress = 1.0
+            }
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.transitionGeneration == generation else { return }
+                    let anim: Animation = reduceMotion
+                        ? .easeOut(duration: 0.09)
+                        : .easeIn(duration: 0.18)
+                    withAnimation(anim) {
+                        self.outgoingConcentricFanProgress = 0.0
+                    }
+                }
+            }
+            let cleanupNanos: UInt64 = reduceMotion ? 110_000_000 : 220_000_000
+            outgoingCleanupTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: cleanupNanos)
+                guard !Task.isCancelled, let self, self.transitionGeneration == generation else { return }
+                self.outgoingConcentricSnapshot = nil
+                self.outgoingCleanupTask = nil
+            }
+
+        case (.main, .main):
+            break
+        }
     }
 }

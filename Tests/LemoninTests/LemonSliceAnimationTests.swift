@@ -18,6 +18,7 @@ public enum LemonSliceAnimationTests {
         try await testActiveDwellBackOverlapGuardAndLifecycle()
         try await testActiveDwellPaginationLifecycleInBothStyles()
         try await testPaginationOverlapAntiRepeatAndBackGuard()
+        testS2AngularFanAndSweepGeometryAndIdentity()
         print("  ✔ LemonSliceAnimationTests passed.")
     }
 
@@ -493,5 +494,112 @@ public enum LemonSliceAnimationTests {
             fatalError("Expected concentric subLayer")
         }
         assert(concentric9Page == 1, "Concentric must not immediately chain Page 0 -> Page 1 -> Page 2")
+    }
+
+    private static func testS2AngularFanAndSweepGeometryAndIdentity() {
+        let geometry = RadialMenuGeometry()
+        let parentMid = geometry.sliceAngles(index: 0, totalCount: 6).midDegrees
+
+        // 1. Concentric fan geometry at 0.0, 0.5, 1.0, and reduceMotion
+        let unfoldedConcentric = geometry.displayConcentricSubSliceGeometry(
+            parentIndex: 0,
+            parentTotalCount: 6,
+            subIndex: 0,
+            subTotalCount: 2,
+            hoveredSubIndex: 0
+        )
+        let fanZero = geometry.fannedConcentricSubSliceGeometry(
+            parentIndex: 0,
+            parentTotalCount: 6,
+            subIndex: 0,
+            subTotalCount: 2,
+            hoveredSubIndex: 0,
+            fanProgress: 0.0
+        )
+        assert(abs(fanZero.startDegrees - parentMid) < 1e-9, "At fanProgress 0.0 startDegrees must collapse to parentMid")
+        assert(abs(fanZero.endDegrees - parentMid) < 1e-9, "At fanProgress 0.0 endDegrees must collapse to parentMid")
+        assert(abs(fanZero.radialLift) < 1e-9, "At fanProgress 0.0 radialLift must be 0")
+
+        let fanHalf = geometry.fannedConcentricSubSliceGeometry(
+            parentIndex: 0,
+            parentTotalCount: 6,
+            subIndex: 0,
+            subTotalCount: 2,
+            hoveredSubIndex: 0,
+            fanProgress: 0.5
+        )
+        let expectedHalfStart = parentMid + (unfoldedConcentric.startDegrees - parentMid) * 0.5
+        let expectedHalfEnd = parentMid + (unfoldedConcentric.endDegrees - parentMid) * 0.5
+        assert(abs(fanHalf.startDegrees - expectedHalfStart) < 1e-9, "At fanProgress 0.5 startDegrees must be halfway")
+        assert(abs(fanHalf.endDegrees - expectedHalfEnd) < 1e-9, "At fanProgress 0.5 endDegrees must be halfway")
+        assert(abs(fanHalf.radialLift - unfoldedConcentric.radialLift * 0.5) < 1e-9, "At fanProgress 0.5 radialLift must scale by 0.5")
+
+        let fanFull = geometry.fannedConcentricSubSliceGeometry(
+            parentIndex: 0,
+            parentTotalCount: 6,
+            subIndex: 0,
+            subTotalCount: 2,
+            hoveredSubIndex: 0,
+            fanProgress: 1.0
+        )
+        assert(fanFull == unfoldedConcentric, "At fanProgress 1.0 fanned geometry must equal unfolded concentric geometry")
+
+        let fanReduceMotion = geometry.fannedConcentricSubSliceGeometry(
+            parentIndex: 0,
+            parentTotalCount: 6,
+            subIndex: 0,
+            subTotalCount: 2,
+            hoveredSubIndex: 0,
+            fanProgress: 0.0,
+            reduceMotion: true
+        )
+        let expectedRMConcentric = geometry.displayConcentricSubSliceGeometry(
+            parentIndex: 0,
+            parentTotalCount: 6,
+            subIndex: 0,
+            subTotalCount: 2,
+            hoveredSubIndex: 0,
+            reduceMotion: true
+        )
+        assert(fanReduceMotion == expectedRMConcentric, "With reduceMotion true, fanned geometry must ignore fanProgress")
+
+        // 2. Drill-down clockwise sweep geometry at 0.0, 0.5, 1.0, and reduceMotion
+        let unfoldedDrill = geometry.displaySliceGeometry(index: 1, totalCount: 4, hoveredIndex: 1)
+        let sweepZero = geometry.sweptDrillDownSliceGeometry(index: 1, totalCount: 4, hoveredIndex: 1, sweepProgress: 0.0)
+        assert(abs(sweepZero.startDegrees - unfoldedDrill.startDegrees) < 1e-9, "At sweepProgress 0.0 startDegrees must remain anchored")
+        assert(abs(sweepZero.endDegrees - sweepZero.startDegrees) < 1e-9, "At sweepProgress 0.0 endDegrees must collapse to startDegrees")
+        assert(abs(sweepZero.radialLift) < 1e-9, "At sweepProgress 0.0 radialLift must be 0")
+
+        let sweepHalf = geometry.sweptDrillDownSliceGeometry(index: 1, totalCount: 4, hoveredIndex: 1, sweepProgress: 0.5)
+        let expectedSweepHalfEnd = unfoldedDrill.startDegrees + (unfoldedDrill.endDegrees - unfoldedDrill.startDegrees) * 0.5
+        assert(abs(sweepHalf.endDegrees - expectedSweepHalfEnd) < 1e-9, "At sweepProgress 0.5 endDegrees must sweep halfway clockwise")
+        assert(abs(sweepHalf.radialLift - unfoldedDrill.radialLift * 0.5) < 1e-9, "At sweepProgress 0.5 radialLift must scale by 0.5")
+
+        let sweepFull = geometry.sweptDrillDownSliceGeometry(index: 1, totalCount: 4, hoveredIndex: 1, sweepProgress: 1.0)
+        assert(sweepFull == unfoldedDrill, "At sweepProgress 1.0 swept geometry must equal unfolded displaySliceGeometry")
+
+        let sweepReduceMotion = geometry.sweptDrillDownSliceGeometry(index: 1, totalCount: 4, hoveredIndex: 1, sweepProgress: 0.0, reduceMotion: true)
+        let expectedRMDrill = geometry.displaySliceGeometry(index: 1, totalCount: 4, hoveredIndex: 1, reduceMotion: true)
+        assert(sweepReduceMotion == expectedRMDrill, "With reduceMotion true, swept geometry must ignore sweepProgress")
+
+        // 3. Page-scoped drill-down slice identity distinctness
+        let page0BackID = RadialMenuGeometry.drillDownSliceIdentity(pageIndex: 0, optionID: SubSliceOption.backSlice.id)
+        let page1BackID = RadialMenuGeometry.drillDownSliceIdentity(pageIndex: 1, optionID: SubSliceOption.backSlice.id)
+        assert(page0BackID != page1BackID, "Same optionID on different pages must have distinct view identities")
+        assert(page0BackID == "0_sub_nav_back" && page1BackID == "1_sub_nav_back")
+
+        // 4. Label span threshold for normal (60 deg) vs narrow concentric (9.2 deg) slices
+        assert(RadialMenuGeometry.shouldShowSliceLabel(currentSpanDegrees: 10.0, unfoldedSpanDegrees: 60.0) == false, "Wide slice < 14 deg must hide label")
+        assert(RadialMenuGeometry.shouldShowSliceLabel(currentSpanDegrees: 14.0, unfoldedSpanDegrees: 60.0) == true, "Wide slice >= 14 deg must show label")
+        assert(RadialMenuGeometry.shouldShowSliceLabel(currentSpanDegrees: 3.0, unfoldedSpanDegrees: 9.2) == false, "Narrow concentric slice at 3 deg must hide label")
+        assert(RadialMenuGeometry.shouldShowSliceLabel(currentSpanDegrees: 9.2, unfoldedSpanDegrees: 9.2) == true, "Unfolded narrow concentric slice at 9.2 deg must show label")
+
+        // 5. ConcentricSubLayerSnapshot Equatable & Sendable conformance
+        func assertSendable<T: Sendable>(_ value: T) {}
+        let snapA = ConcentricSubLayerSnapshot(parentIndex: 0, subOptions: [.pdfSingle, .pdfMerge], pageIndex: 0)
+        let snapB = ConcentricSubLayerSnapshot(parentIndex: 0, subOptions: [.pdfSingle, .pdfMerge], pageIndex: 0)
+        let snapC = ConcentricSubLayerSnapshot(parentIndex: 0, subOptions: [.pdfSingle, .pdfMerge], pageIndex: 1)
+        assert(snapA == snapB && snapA != snapC, "ConcentricSubLayerSnapshot must be Equatable")
+        assertSendable(snapA)
     }
 }
