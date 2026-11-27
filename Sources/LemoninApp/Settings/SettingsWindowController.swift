@@ -40,7 +40,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         newWindow.center()
-        newWindow.title = "lemonin Preferences"
+        newWindow.title = "\(AppIdentity.displayName) Preferences"
         newWindow.contentViewController = hostingController
         newWindow.isReleasedWhenClosed = false
         newWindow.delegate = self

@@ -85,10 +85,12 @@ else
 fi
 
 if [[ ${RUN_APP} -eq 1 ]]; then
-    echo "🍋 Building and verifying signed app bundle..."
+    echo "🍋 Building and verifying signed app bundles (production + test)..."
     "${REPO_DIR}/scripts/build_app.sh"
     codesign --verify --deep --strict "${REPO_DIR}/dist/Lemonin.app"
-    echo "✔ App bundle codesign verification passed."
+    "${REPO_DIR}/scripts/build_app.sh" --test
+    codesign --verify --deep --strict "${REPO_DIR}/dist/Lemonin Test.app"
+    echo "✔ Both app bundles passed codesign verification."
 fi
 
 echo "🎉 All requested verification gates passed."

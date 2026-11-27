@@ -2,19 +2,52 @@
 set -euo pipefail
 
 # scripts/build_app.sh
-# Builds lemonin as a standalone macOS .app bundle
+# Builds lemonin as a standalone macOS .app bundle (production or isolated --test variant)
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_DIR}"
 
-APP_NAME="Lemonin"
+IS_TEST_BUILD=0
+
+usage() {
+    cat <<'EOF'
+Usage: ./scripts/build_app.sh [--test]
+
+Builds a standalone macOS .app bundle:
+  (default)   dist/Lemonin.app       (com.arako.lemonin, AppIcon.icns)
+  --test      dist/Lemonin Test.app  (com.arako.lemonin.test, AppIconTest.icns)
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --test) IS_TEST_BUILD=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [[ ${IS_TEST_BUILD} -eq 1 ]]; then
+    APP_NAME="Lemonin Test"
+    EXECUTABLE_NAME="LemoninTest"
+    BUNDLE_ID="com.arako.lemonin.test"
+    ICON_NAME="AppIconTest"
+else
+    APP_NAME="Lemonin"
+    EXECUTABLE_NAME="Lemonin"
+    BUNDLE_ID="com.arako.lemonin"
+    ICON_NAME="AppIcon"
+fi
+
 DIST_DIR="${REPO_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
+ICON_SRC="${REPO_DIR}/Resources/${ICON_NAME}.icns"
 
-echo "🍋 Building ${APP_NAME} in release configuration..."
+echo "🍋 Building ${APP_NAME} (${BUNDLE_ID}) in release configuration..."
 swift build -c release
 
 RELEASE_BIN="$(swift build -c release --show-bin-path)/lemonin"
@@ -24,17 +57,21 @@ rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 # Copy executable
-cp "${RELEASE_BIN}" "${MACOS_DIR}/${APP_NAME}"
-chmod +x "${MACOS_DIR}/${APP_NAME}"
+cp "${RELEASE_BIN}" "${MACOS_DIR}/${EXECUTABLE_NAME}"
+chmod +x "${MACOS_DIR}/${EXECUTABLE_NAME}"
 
-# Copy Resources (AppIcon.icns)
-if [[ ! -f "${REPO_DIR}/Resources/AppIcon.icns" ]]; then
-    echo "🍋 Generating AppIcon.icns..."
-    swift "${REPO_DIR}/scripts/generate_icon.swift"
+# Copy Resources (AppIcon.icns or AppIconTest.icns)
+if [[ ! -f "${ICON_SRC}" ]]; then
+    echo "🍋 Generating ${ICON_NAME}.icns..."
+    if [[ ${IS_TEST_BUILD} -eq 1 ]]; then
+        swift "${REPO_DIR}/scripts/generate_icon.swift" --test
+    else
+        swift "${REPO_DIR}/scripts/generate_icon.swift"
+    fi
 fi
 
-if [[ -f "${REPO_DIR}/Resources/AppIcon.icns" ]]; then
-    cp "${REPO_DIR}/Resources/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+if [[ -f "${ICON_SRC}" ]]; then
+    cp "${ICON_SRC}" "${RESOURCES_DIR}/${ICON_NAME}.icns"
 fi
 
 # Copy cwebp binary to Resources/bin/cwebp
@@ -54,12 +91,14 @@ cat <<EOF > "${CONTENTS_DIR}/Info.plist"
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key>
+    <key>CFBundleDisplayName</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleExecutable</key>
+    <string>${EXECUTABLE_NAME}</string>
     <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
+    <string>${ICON_NAME}</string>
     <key>CFBundleIdentifier</key>
-    <string>com.arako.lemonin</string>
+    <string>${BUNDLE_ID}</string>
     <key>CFBundleName</key>
     <string>${APP_NAME}</string>
     <key>CFBundlePackageType</key>
@@ -75,9 +114,9 @@ cat <<EOF > "${CONTENTS_DIR}/Info.plist"
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSAccessibilityUsageDescription</key>
-    <string>lemonin requires accessibility access to detect when you are dragging files with your trigger keybind held down.</string>
+    <string>${APP_NAME} requires accessibility access to detect when you are dragging files with your trigger keybind held down.</string>
     <key>NSInputMonitoringUsageDescription</key>
-    <string>lemonin uses input monitoring to detect custom multi-key trigger keybinds while dragging files or text.</string>
+    <string>${APP_NAME} uses input monitoring to detect custom multi-key trigger keybinds while dragging files or text.</string>
 </dict>
 </plist>
 EOF

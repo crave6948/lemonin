@@ -14,12 +14,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationDidFinishLaunching(_ notification: Notification) {
         // Run as accessory app (no Dock icon, stays in menu bar)
         NSApp.setActivationPolicy(.accessory)
-        print("🍋 lemonin app launched in accessory mode.")
+        print("🍋 \(AppIdentity.displayName) app launched in accessory mode.")
         onDidFinishLaunching?()
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        print("🍋 lemonin app terminating...")
+        print("🍋 \(AppIdentity.displayName) app terminating...")
         onWillTerminate?()
     }
 }
