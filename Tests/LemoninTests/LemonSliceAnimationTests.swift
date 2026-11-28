@@ -23,6 +23,7 @@ public enum LemonSliceAnimationTests {
         testViewModelExitSnapshotPreservationAndPreemption()
         try await testFloatingOverlayPanelDurationDismissAndSynchronousPreemption()
         try await testNonConvertingDropsAndMouseUpGraceResolution()
+        try await testExitRaceGuardsAndDrillDownHubCursorConsistency()
         print("  ✔ LemonSliceAnimationTests passed.")
     }
 
@@ -843,6 +844,221 @@ public enum LemonSliceAnimationTests {
         assert(monitor.isAwaitingDropResolution == false, "Hub/outside mouseUp must not enter grace window")
         assert(monitor.dragTargetView.hostView.viewModel.visualPhase == .cancellingExplicit, "Hub/outside mouseUp must immediately enter .cancellingExplicit")
     }
+
+    private struct AnimationTestFailure: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    private static func expect(_ condition: Bool, _ message: String) throws {
+        if !condition { throw AnimationTestFailure(description: message) }
+    }
+
+    private static func writePNG(to url: URL) {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        if let ctx = CGContext(
+            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let img = ctx.makeImage(),
+           let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(dest, img, nil)
+            CGImageDestinationFinalize(dest)
+        }
+    }
+
+    private static func testExitRaceGuardsAndDrillDownHubCursorConsistency() async throws {
+        _ = NSApplication.shared
+        let suiteName = "com.arako.lemonin.tests.exitrace.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lemonin-exitrace-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let prefs = AppPreferences(
+            defaults: defaults,
+            pipelinesDirectoryURL: tempDir.appendingPathComponent("Pipelines", isDirectory: true),
+            backupsDirectoryURL: tempDir.appendingPathComponent("Backups", isDirectory: true)
+        )
+        prefs.isSoundEffectsEnabled = false
+        prefs.saveInSameFolderAsSource = false
+        prefs.customOutputFolderPath = tempDir.path
+
+        let perms = AnimationTestPermissionProvider(
+            isAccessibilityTrusted: true,
+            isInputMonitoringGranted: true,
+            isEventTapProbeAvailable: true
+        )
+        let monitor = GlobalDragMonitor(
+            preferences: prefs,
+            workspaceManager: MockWorkspaceManager(),
+            permissionProvider: perms,
+            dropResolutionGraceNanoseconds: 40_000_000
+        )
+        TestOverlayConfig.apply(to: monitor.overlayPanel)
+        let samplePNG = tempDir.appendingPathComponent("sample.png")
+        writePNG(to: samplePNG)
+
+        defer {
+            NSPasteboard(name: .drag).clearContents()
+            monitor.dismissOverlay(reason: .systemImmediate, endingSession: true, animated: false)
+            monitor.stop()
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let center = CGPoint(x: 200, y: 200)
+        let vm = monitor.dragTargetView.hostView.viewModel
+
+        // 1A. mouseUp arriving during .exitingDrop must not clobber .converting
+        do {
+            _ = monitor.presentOverlay(for: .files([samplePNG]), at: center)
+            vm.reduceMotionOverride = false
+            monitor.stateMachine.handleDragStarted(fileURLs: [samplePNG], isTriggerActive: true, mouseLocation: center)
+            let webpIndex = monitor.dragTargetView.items.firstIndex(of: .format(.webp))
+            try expect(webpIndex != nil, "1A: WebP slice must exist in items")
+            vm.hoveredIndex = webpIndex
+
+            let pboard = NSPasteboard.withUniqueName()
+            pboard.clearContents()
+            pboard.writeObjects([samplePNG as NSURL])
+            let info = MockDraggingInfo(pasteboard: pboard, location: .zero)
+
+            let accepted = monitor.dragTargetView.performDragOperation(info)
+            try expect(accepted, "1A: performDragOperation must accept the drop")
+            try expect(vm.visualPhase.isExiting, "1A: drop must start exit animation")
+            try expect(monitor.stateMachine.state != .idle && !monitor.stateMachine.isDragging,
+                       "1A: drop must enter converting state")
+
+            monitor.performMouseUpHandling()
+            try expect(monitor.stateMachine.state != .idle,
+                       "1A: mouseUp during .exitingDrop must not clobber .converting to .idle")
+
+            var waited = 0
+            while monitor.stateMachine.state != .idle && waited < 100 {
+                try await Task.sleep(nanoseconds: 20_000_000)
+                waited += 1
+            }
+            try expect(monitor.stateMachine.state == .idle, "1A: conversion must finish before temp cleanup")
+            monitor.dismissOverlay(reason: .systemImmediate, endingSession: true, animated: false)
+        }
+
+        // 1B. mouseUp during quiet exit must resync the drag baseline immediately
+        do {
+            let dragBoard = NSPasteboard(name: .drag)
+            dragBoard.clearContents()
+            dragBoard.writeObjects([samplePNG as NSURL])
+            try expect(monitor.inspectDraggedPayload() != nil, "1B control: drag pasteboard must be fresh before mouseUp")
+
+            _ = monitor.presentOverlay(for: .files([samplePNG]), at: center)
+            vm.reduceMotionOverride = false
+            monitor.dismissOverlay(reason: .quietTriggerRelease, endingSession: false)
+            try expect(monitor.overlayPanel.isVisible && vm.visualPhase == .dismissingQuiet,
+                       "1B control: panel must still be in quiet exit")
+            try expect(monitor.inspectDraggedPayload() != nil,
+                       "1B control: endingSession=false must keep pasteboard fresh while drag is active")
+
+            monitor.performMouseUpHandling()
+            try expect(monitor.inspectDraggedPayload() == nil,
+                       "1B: mouseUp during .dismissingQuiet must sync drag baseline immediately")
+
+            try await Task.sleep(nanoseconds: 180_000_000)
+            try expect(!monitor.overlayPanel.isVisible, "1B: panel must order out after quiet exit")
+            try expect(monitor.inspectDraggedPayload() == nil, "1B: stale drag pasteboard must stay consumed")
+            dragBoard.clearContents()
+        }
+
+        // 2. Duplicate animated dismiss must not restart an in-flight exit
+        do {
+            _ = monitor.presentOverlay(for: .files([samplePNG]), at: center)
+            vm.reduceMotionOverride = false
+            monitor.dismissOverlay(reason: .quietTriggerRelease, endingSession: false, animated: true)
+            try await Task.sleep(nanoseconds: 25_000_000)
+            try expect(monitor.overlayPanel.isVisible, "2: panel must still be visible before duplicate dismiss")
+            try expect(vm.visualPhase == .dismissingQuiet, "2: first exit must be in flight")
+            try expect(abs(vm.exitProgress - 1.0) < 1e-9, "2: first exit progress must have advanced")
+
+            monitor.dismissOverlay(reason: .explicitCancel, endingSession: true, animated: true)
+            try expect(vm.visualPhase == .dismissingQuiet, "2: duplicate dismiss must not overwrite visualPhase")
+            try expect(abs(vm.exitProgress - 1.0) < 1e-9, "2: duplicate dismiss must not reset exitProgress")
+
+            try await Task.sleep(nanoseconds: 150_000_000)
+            try expect(!monitor.overlayPanel.isVisible, "2: original dismiss timer must still order out the panel")
+        }
+
+        // 4. Drill-down center hub must not advertise or accept drops; concentric inner ring still does
+        do {
+            let dragView = DragTargetView(frame: NSRect(x: 0, y: 0, width: 320, height: 320))
+            dragView.configure(
+                items: [.format(.pdf), .format(.png), .format(.webp)],
+                payload: .files([samplePNG])
+            )
+            var cancelCount = 0
+            dragView.onCancel = { cancelCount += 1 }
+            let pboard = NSPasteboard.withUniqueName()
+            pboard.clearContents()
+            pboard.writeObjects([samplePNG as NSURL])
+            let hubInfo = MockDraggingInfo(pasteboard: pboard, location: CGPoint(x: 160, y: 160))
+            let hubVM = dragView.hostView.viewModel
+
+            hubVM.radialStyle = .drillDown
+            hubVM.hoveredIndex = 0
+            hubVM.activateSubLayer(parentIndex: 0, parentItem: .format(.pdf), options: [.pdfSingle, .pdfMerge])
+            hubVM.hoveredSubIndex = nil
+            try expect(dragView.draggingUpdated(hubInfo) == [], "4: drill-down hub must not advertise a drag operation")
+            hubVM.hoveredSubIndex = nil
+            try expect(!dragView.prepareForDragOperation(hubInfo), "4: drill-down hub must reject prepareForDragOperation")
+            try expect(!dragView.performDragOperation(hubInfo) && cancelCount == 1,
+                       "4: drill-down hub performDragOperation must cancel and return false")
+
+            hubVM.resetState()
+            hubVM.radialStyle = .concentric
+            hubVM.hoveredIndex = 0
+            hubVM.activateSubLayer(parentIndex: 0, parentItem: .format(.pdf), options: [.pdfSingle, .pdfMerge])
+            hubVM.hoveredSubIndex = nil
+            try expect(dragView.prepareForDragOperation(hubInfo),
+                       "4 control: concentric inner ring with hoveredIndex must still be accepted")
+        }
+    }
+}
+
+private final class MockDraggingInfo: NSObject, NSDraggingInfo {
+    let pasteboard: NSPasteboard
+    let location: NSPoint
+
+    init(pasteboard: NSPasteboard, location: NSPoint) {
+        self.pasteboard = pasteboard
+        self.location = location
+    }
+
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .copy }
+    var draggingLocation: NSPoint { location }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingPasteboard: NSPasteboard { pasteboard }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 0 }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    var draggingFormation: NSDraggingFormation {
+        get { .default }
+        set {}
+    }
+    var animatesToDestination: Bool {
+        get { false }
+        set {}
+    }
+    var numberOfValidItemsForDrop: Int {
+        get { 1 }
+        set {}
+    }
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions,
+        for view: NSView?,
+        classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func resetSpringLoading() {}
 }
 
 @MainActor

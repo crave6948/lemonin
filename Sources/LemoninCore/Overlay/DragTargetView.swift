@@ -250,7 +250,8 @@ public final class DragTargetView: NSView {
         case .main:
             return hostView.viewModel.hoveredIndex != nil
         case .subLayer:
-            return hostView.viewModel.hoveredSubIndex != nil || hostView.viewModel.hoveredIndex != nil
+            return hostView.viewModel.hoveredSubIndex != nil
+                || (hostView.viewModel.radialStyle == .concentric && hostView.viewModel.hoveredIndex != nil)
         }
     }
 
@@ -398,7 +399,8 @@ public final class DragTargetView: NSView {
                 return dragOp
             }
         case .subLayer:
-            if hostView.viewModel.hoveredSubIndex != nil || hostView.viewModel.hoveredIndex != nil {
+            if hostView.viewModel.hoveredSubIndex != nil
+                || (hostView.viewModel.radialStyle == .concentric && hostView.viewModel.hoveredIndex != nil) {
                 return dragOp
             }
         }

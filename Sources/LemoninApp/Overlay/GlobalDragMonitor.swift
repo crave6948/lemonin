@@ -980,8 +980,10 @@ public final class GlobalDragMonitor: ObservableObject {
         let vm = dragTargetView.hostView.viewModel
         guard overlayPanel.isVisible, !vm.visualPhase.isExiting else {
             cancelPendingMouseUpGraceTask()
-            stateMachine.cancel()
-            if !overlayPanel.isVisible {
+            if stateMachine.isDragging {
+                stateMachine.cancel()
+            }
+            if !overlayPanel.isVisible || vm.visualPhase == .dismissingQuiet {
                 syncDragSessionBaseline()
             }
             return
@@ -1343,6 +1345,13 @@ public final class GlobalDragMonitor: ObservableObject {
             overlayPanel.dismiss(animated: false) { [weak self] in
                 self?.restoreDragSourceApplicationIfNeeded(appToRestore)
             }
+            if endingSession {
+                syncDragSessionBaseline()
+            }
+            return
+        }
+
+        if viewModel.visualPhase.isExiting {
             if endingSession {
                 syncDragSessionBaseline()
             }
