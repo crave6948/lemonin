@@ -6,16 +6,18 @@ cd "${REPO_DIR}"
 
 RUN_SAMPLES=0
 RUN_APP=0
+SHOW_OVERLAY=0
 
 usage() {
     cat <<'EOF'
-Usage: ./scripts/verify.sh [--samples] [--app] [--all]
+Usage: ./scripts/verify.sh [--samples] [--app] [--all] [--show-overlay]
 
 Runs local verification gates for lemonin:
-  (default)   Git hygiene check + swift build + swift run LemoninTestRunner
-  --samples   Also run ENABLE_REAL_SAMPLES=1 tests and clean samples/output/
-  --app       Also run ./scripts/build_app.sh + codesign --verify --deep --strict
-  --all       Run all checks (--samples + --app)
+  (default)       Git hygiene check + swift build + swift run LemoninTestRunner
+  --samples       Also run ENABLE_REAL_SAMPLES=1 tests and clean samples/output/
+  --app           Also run ./scripts/build_app.sh + codesign --verify --deep --strict
+  --all           Run all checks (--samples + --app)
+  --show-overlay  Show live overlay panel windows during test runs (hidden by default)
 EOF
 }
 
@@ -24,6 +26,7 @@ while [[ $# -gt 0 ]]; do
         --samples) RUN_SAMPLES=1 ;;
         --app) RUN_APP=1 ;;
         --all) RUN_SAMPLES=1; RUN_APP=1 ;;
+        --show-overlay) SHOW_OVERLAY=1 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -74,10 +77,10 @@ swift build
 if [[ ${RUN_SAMPLES} -eq 1 ]]; then
     trap cleanup_samples_output EXIT
     echo "🍋 Running LemoninTestRunner (with ENABLE_REAL_SAMPLES=1)..."
-    ENABLE_REAL_SAMPLES=1 swift run LemoninTestRunner
+    ENABLE_REAL_SAMPLES=1 SHOW_TEST_OVERLAY="${SHOW_OVERLAY}" swift run LemoninTestRunner
 else
     echo "🍋 Running LemoninTestRunner..."
-    swift run LemoninTestRunner
+    SHOW_TEST_OVERLAY="${SHOW_OVERLAY}" swift run LemoninTestRunner
 fi
 
 if [[ ${RUN_APP} -eq 1 ]]; then

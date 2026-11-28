@@ -1,6 +1,75 @@
+import AppKit
 import Foundation
 import CoreGraphics
 import SwiftUI
+
+/// Visual presentation lifecycle phase for animating entrance/exit without disturbing hit-testing.
+public enum OverlayVisualPhase: Equatable, Sendable {
+    case entering
+    case interactive
+    case exitingDrop(label: String)
+    case cancellingExplicit
+    case dismissingQuiet
+
+    public var isExiting: Bool {
+        switch self {
+        case .exitingDrop, .cancellingExplicit, .dismissingQuiet:
+            return true
+        case .entering, .interactive:
+            return false
+        }
+    }
+}
+
+/// Frozen navigation and hover snapshot preserved while `X8` exit animations play out.
+public struct OverlayExitSnapshot: Equatable, Sendable {
+    public let navigationLevel: RadialNavigationLevel
+    public let radialStyle: RadialMenuStyle
+    public let hoveredIndex: Int?
+    public let hoveredSubIndex: Int?
+
+    public init(
+        navigationLevel: RadialNavigationLevel,
+        radialStyle: RadialMenuStyle,
+        hoveredIndex: Int?,
+        hoveredSubIndex: Int?
+    ) {
+        self.navigationLevel = navigationLevel
+        self.radialStyle = radialStyle
+        self.hoveredIndex = hoveredIndex
+        self.hoveredSubIndex = hoveredSubIndex
+    }
+}
+
+/// Identifies the slice currently driving a `D1 · Outer Rim Arc Sweep` dwell countdown.
+public enum ActiveDwellTarget: Equatable, Sendable {
+    case mainSlice(index: Int)
+    case concentricSubSlice(index: Int, action: SubSliceAction)
+    case drillDownSubSlice(index: Int, action: SubSliceAction)
+    case drillDownBack(index: Int)
+}
+
+/// Monotonic-uptime snapshot describing an active dwell countdown without wall-clock jitter.
+public struct ActiveDwellState: Equatable, Sendable {
+    public let target: ActiveDwellTarget
+    public let startUptime: TimeInterval
+    public let duration: TimeInterval
+
+    public init(
+        target: ActiveDwellTarget,
+        startUptime: TimeInterval,
+        duration: TimeInterval
+    ) {
+        self.target = target
+        self.startUptime = startUptime
+        self.duration = duration
+    }
+
+    public func progress(at uptime: TimeInterval) -> Double {
+        guard duration > 0 else { return 1.0 }
+        return min(1.0, max(0.0, (uptime - startUptime) / duration))
+    }
+}
 
 @MainActor
 public final class LemonRadialViewModel: ObservableObject, Sendable {
@@ -8,6 +77,20 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     @Published public var navigationLevel: RadialNavigationLevel = .main
     @Published public var hoveredSubIndex: Int? = nil
     @Published public var radialStyle: RadialMenuStyle = .concentric
+    @Published public private(set) var visualPhase: OverlayVisualPhase = .interactive
+    @Published public private(set) var presentationGeneration: UInt64 = 0
+    @Published public private(set) var activeDwell: ActiveDwellState? = nil
+    @Published public private(set) var exitSnapshot: OverlayExitSnapshot? = nil
+    @Published public private(set) var exitProgress: Double = 0.0
+
+    /// Optional override for Reduce Motion (used by deterministic tests). When `nil`, reads macOS Accessibility setting.
+    public var reduceMotionOverride: Bool? = nil
+
+    public var isReduceMotionEnabled: Bool {
+        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private var pendingEntranceGeneration: UInt64? = nil
 
     private var dwellTask: Task<Void, Never>? = nil
     private var currentDwellIndex: Int? = nil
@@ -48,6 +131,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         items: [LemonSliceItem],
         sourceURLs: [URL]
     ) {
+        guard !visualPhase.isExiting else { return }
         switch navigationLevel {
         case .main:
             handleMainLayerHover(
@@ -88,6 +172,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     public func updateHover(at location: CGPoint, center: CGPoint, geometry: RadialMenuGeometry, sliceCount: Int) {
+        guard !visualPhase.isExiting else { return }
         let newIndex = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: sliceCount)
         if newIndex != hoveredIndex {
             if newIndex != nil {
@@ -98,6 +183,13 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     public func clearHover() {
+        guard !visualPhase.isExiting else {
+            cancelPaginationDwell()
+            cancelBackDwell()
+            cancelDwell()
+            activeDwell = nil
+            return
+        }
         resetState()
     }
 
@@ -125,6 +217,11 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                 if currentDwellIndex != idx {
                     cancelDwell()
                     currentDwellIndex = idx
+                    activeDwell = ActiveDwellState(
+                        target: .mainSlice(index: idx),
+                        startUptime: ProcessInfo.processInfo.systemUptime,
+                        duration: dwellDuration
+                    )
                     dwellTask = Task { @MainActor [weak self] in
                         guard let self = self else { return }
                         do {
@@ -182,6 +279,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
 
             let action = subOptions[subIdx].action
             handlePaginationDwell(
+                subIndex: subIdx,
                 action: action,
                 parentIndex: parentIndex,
                 parentItem: parentItem,
@@ -237,6 +335,11 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
 
             if backDwellArmed {
                 if backDwellTask == nil {
+                    activeDwell = ActiveDwellState(
+                        target: .drillDownBack(index: backSliceIndex),
+                        startUptime: ProcessInfo.processInfo.systemUptime,
+                        duration: backDwellDuration
+                    )
                     backDwellTask = Task { @MainActor [weak self] in
                         guard let self = self else { return }
                         do {
@@ -259,6 +362,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         if let idx = sliceIdx, idx < subOptions.count {
             let action = subOptions[idx].action
             handlePaginationDwell(
+                subIndex: idx,
                 action: action,
                 parentIndex: parentIndex,
                 parentItem: parentItem,
@@ -271,6 +375,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     private func handlePaginationDwell(
+        subIndex: Int,
         action: SubSliceAction,
         parentIndex: Int,
         parentItem: LemonSliceItem,
@@ -282,16 +387,23 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             return
         }
 
+        guard paginationDwellArmed else { return }
+
         if activePaginationAction != action {
             cancelPaginationDwell()
-            paginationDwellArmed = true
         }
-
-        guard paginationDwellArmed else { return }
 
         if paginationDwellTask == nil {
             activePaginationAction = action
             let delta = (action == .nextPage) ? 1 : -1
+            let target: ActiveDwellTarget = (radialStyle == .concentric)
+                ? .concentricSubSlice(index: subIndex, action: action)
+                : .drillDownSubSlice(index: subIndex, action: action)
+            activeDwell = ActiveDwellState(
+                target: target,
+                startUptime: ProcessInfo.processInfo.systemUptime,
+                duration: paginationDwellDuration
+            )
 
             paginationDwellTask = Task { @MainActor [weak self] in
                 guard let self = self else { return }
@@ -328,8 +440,11 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             totalPages: totalPages
         )
         self.hoveredSubIndex = nil
+        self.backDwellArmed = false
+        self.paginationDwellArmed = false
         cancelBackDwell()
         cancelPaginationDwell()
+        activeDwell = nil
         SoundFeedback.shared.playHoverSound()
     }
 
@@ -340,6 +455,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         pageIndex: Int,
         totalPages: Int
     ) {
+        cancelDwell()
         self.navigationLevel = .subLayer(
             parentIndex: parentIndex,
             parentItem: parentItem,
@@ -352,6 +468,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         self.paginationDwellArmed = true
         cancelBackDwell()
         cancelPaginationDwell()
+        activeDwell = nil
         self.onDwellTriggered?(parentIndex)
     }
 
@@ -373,6 +490,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         cancelBackDwell()
         cancelPaginationDwell()
         cancelDwell()
+        activeDwell = nil
         self.backDwellArmed = false
         self.paginationDwellArmed = true
         self.navigationLevel = .main
@@ -384,25 +502,147 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         paginationDwellTask?.cancel()
         paginationDwellTask = nil
         activePaginationAction = nil
+        if case .concentricSubSlice = activeDwell?.target {
+            activeDwell = nil
+        } else if case .drillDownSubSlice = activeDwell?.target {
+            activeDwell = nil
+        }
     }
 
     public func cancelBackDwell() {
         backDwellTask?.cancel()
         backDwellTask = nil
+        if case .drillDownBack = activeDwell?.target {
+            activeDwell = nil
+        }
     }
 
     public func cancelDwell() {
         dwellTask?.cancel()
         dwellTask = nil
         currentDwellIndex = nil
+        if case .mainSlice = activeDwell?.target {
+            activeDwell = nil
+        }
+    }
+
+    /// Returns the total animation duration (in seconds) for the requested exit phase.
+    public func exitDuration(for phase: OverlayVisualPhase) -> TimeInterval {
+        if isReduceMotionEnabled {
+            switch phase {
+            case .exitingDrop, .cancellingExplicit:
+                return 0.24
+            case .dismissingQuiet:
+                return 0.09
+            case .entering, .interactive:
+                return 0.0
+            }
+        }
+
+        switch phase {
+        case .exitingDrop:
+            return 0.34
+        case .cancellingExplicit:
+            return 0.18
+        case .dismissingQuiet:
+            return 0.12
+        case .entering, .interactive:
+            return 0.0
+        }
+    }
+
+    /// Captures the active visual state, enters an `X8` exit phase, and drives `exitProgress` from `0` to `1`.
+    @discardableResult
+    public func beginExit(_ phase: OverlayVisualPhase) -> TimeInterval {
+        guard phase.isExiting else { return 0.0 }
+
+        cancelPaginationDwell()
+        cancelBackDwell()
+        cancelDwell()
+        activeDwell = nil
+        pendingEntranceGeneration = nil
+
+        if !visualPhase.isExiting {
+            exitSnapshot = OverlayExitSnapshot(
+                navigationLevel: navigationLevel,
+                radialStyle: radialStyle,
+                hoveredIndex: hoveredIndex,
+                hoveredSubIndex: hoveredSubIndex
+            )
+        }
+
+        presentationGeneration &+= 1
+        let generation = presentationGeneration
+        let duration = exitDuration(for: phase)
+
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            self.visualPhase = phase
+            self.exitProgress = 0.0
+        }
+
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.presentationGeneration == generation,
+                      self.visualPhase == phase else {
+                    return
+                }
+                withAnimation(.linear(duration: duration)) {
+                    self.exitProgress = 1.0
+                }
+            }
+        }
+
+        return duration
+    }
+
+    /// Synchronously prepares the radial menu in its collapsed pre-entrance state without animation.
+    public func prepareEntrance() {
+        presentationGeneration &+= 1
+        let generation = presentationGeneration
+        pendingEntranceGeneration = generation
+
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            self.exitSnapshot = nil
+            self.exitProgress = 0.0
+            self.visualPhase = .entering
+        }
+    }
+
+    /// Advances `visualPhase` to `.interactive` on the next common-mode run-loop tick so SwiftUI animates entrance.
+    public func startEntranceAnimation() {
+        let generation = presentationGeneration
+        pendingEntranceGeneration = generation
+
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.presentationGeneration == generation,
+                      self.pendingEntranceGeneration == generation,
+                      self.visualPhase == .entering else {
+                    return
+                }
+                self.pendingEntranceGeneration = nil
+                self.visualPhase = .interactive
+            }
+        }
     }
 
     public func resetState() {
         cancelPaginationDwell()
         cancelBackDwell()
         cancelDwell()
+        activeDwell = nil
+        pendingEntranceGeneration = nil
         backDwellArmed = false
         paginationDwellArmed = true
+        exitSnapshot = nil
+        exitProgress = 0.0
+        visualPhase = .interactive
         navigationLevel = .main
         hoveredIndex = nil
         hoveredSubIndex = nil

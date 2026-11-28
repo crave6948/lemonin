@@ -250,7 +250,8 @@ public final class DragTargetView: NSView {
         case .main:
             return hostView.viewModel.hoveredIndex != nil
         case .subLayer:
-            return hostView.viewModel.hoveredSubIndex != nil || hostView.viewModel.hoveredIndex != nil
+            return hostView.viewModel.hoveredSubIndex != nil
+                || (hostView.viewModel.radialStyle == .concentric && hostView.viewModel.hoveredIndex != nil)
         }
     }
 
@@ -259,13 +260,6 @@ public final class DragTargetView: NSView {
             onCancel?()
             hostView.viewModel.clearHover()
             return false
-        }
-
-        let urls: [URL]
-        if case .files(let fileURLs) = payload {
-            urls = fileURLs
-        } else {
-            urls = []
         }
 
         switch hostView.viewModel.navigationLevel {
@@ -281,15 +275,13 @@ public final class DragTargetView: NSView {
                 return false
             }
 
-        case .subLayer(let parentIndex, let parentItem, let subOptions, _, _):
+        case .subLayer(_, _, let subOptions, _, _):
             if hostView.viewModel.radialStyle == .concentric {
                 if let subIdx = hostView.viewModel.hoveredSubIndex, subIdx < subOptions.count {
                     let subOption = subOptions[subIdx]
-                    if subOption.action == .previousPage {
-                        hostView.viewModel.changePage(delta: -1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
-                        return false
-                    } else if subOption.action == .nextPage {
-                        hostView.viewModel.changePage(delta: 1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
+                    if subOption.action == .previousPage || subOption.action == .nextPage {
+                        onCancel?()
+                        hostView.viewModel.clearHover()
                         return false
                     }
                     dispatchDropSubOption(subOption, payload: payload)
@@ -308,15 +300,14 @@ public final class DragTargetView: NSView {
             } else {
                 if let subIdx = hostView.viewModel.hoveredSubIndex {
                     if subIdx == subOptions.count {
-                        hostView.viewModel.navigateBackToMain()
+                        onCancel?()
+                        hostView.viewModel.clearHover()
                         return false
                     } else if subIdx < subOptions.count {
                         let subOption = subOptions[subIdx]
-                        if subOption.action == .previousPage {
-                            hostView.viewModel.changePage(delta: -1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
-                            return false
-                        } else if subOption.action == .nextPage {
-                            hostView.viewModel.changePage(delta: 1, parentIndex: parentIndex, parentItem: parentItem, sourceURLs: urls)
+                        if subOption.action == .previousPage || subOption.action == .nextPage {
+                            onCancel?()
+                            hostView.viewModel.clearHover()
                             return false
                         }
                         dispatchDropSubOption(subOption, payload: payload)
@@ -408,7 +399,8 @@ public final class DragTargetView: NSView {
                 return dragOp
             }
         case .subLayer:
-            if hostView.viewModel.hoveredSubIndex != nil || hostView.viewModel.hoveredIndex != nil {
+            if hostView.viewModel.hoveredSubIndex != nil
+                || (hostView.viewModel.radialStyle == .concentric && hostView.viewModel.hoveredIndex != nil) {
                 return dragOp
             }
         }

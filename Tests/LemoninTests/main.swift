@@ -1,4 +1,22 @@
+import AppKit
 import Foundation
+import LemoninApp
+
+enum TestOverlayConfig {
+    /// Off (`false`) by default so `FloatingOverlayPanel` never flashes lemon slices on screen during tests.
+    /// Opt in via `SHOW_TEST_OVERLAY=1` or `--show-overlay`.
+    static var isVisibleOnScreen: Bool {
+        CommandLine.arguments.contains("--show-overlay")
+            || ProcessInfo.processInfo.environment["SHOW_TEST_OVERLAY"] == "1"
+    }
+
+    @MainActor
+    static func apply(to panel: FloatingOverlayPanel) {
+        guard !isVisibleOnScreen else { return }
+        panel.contentView?.isHidden = true
+        panel.sharingType = .none
+    }
+}
 
 @MainActor
 final class LemoninTestRunner {
@@ -44,6 +62,10 @@ final class LemoninTestRunner {
         
         runSuite("RadialMenuGeometry") {
             RadialMenuGeometryTests.run()
+        }
+
+        await runAsyncSuite("LemonSliceAnimation") {
+            try await LemonSliceAnimationTests.runAll()
         }
 
         runSuite("DragSessionStateMachine") {
