@@ -7,7 +7,7 @@ public struct ImageConverter: FormatConverter {
     public let compressionQuality: Double
     
     private let supportedTargets: Set<TargetFormat> = [
-        .png, .jpeg, .webp, .tiff, .heic
+        .png, .jpeg, .webp, .tiff, .heic, .gif
     ]
     
     public init(compressionQuality: Double = 0.85) {
@@ -51,7 +51,7 @@ public struct ImageConverter: FormatConverter {
                 throw ConversionError.corruptedInputFile(sourceURL)
             }
             
-            if target == .webp {
+            if target == .webp || target == .gif {
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
@@ -105,7 +105,7 @@ public struct ImageConverter: FormatConverter {
             properties[kCGImageDestinationLossyCompressionQuality] = compressionQuality
         }
         
-        if let orientation = orientation {
+        if let orientation = orientation, target != .gif {
             properties[kCGImagePropertyOrientation] = orientation
         }
         

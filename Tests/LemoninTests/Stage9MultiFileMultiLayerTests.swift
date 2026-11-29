@@ -37,7 +37,7 @@ public struct Stage9MultiFileMultiLayerTests {
         try await testTC16_PaginationDwellLifecycleAndDebounce()
         try await testTC17_BackSliceInitialOverlapGuard()
         try await testTC18_RadialStylePreviewChoreography()
-        try await testTC19_MainLayerPaginationAndRadialSliceParity()
+        try await testTC19_MainLayerPaginationAndRadialSliceParity(tempDir: tempDir)
 
         print("  ✔ Stage9MultiFileMultiLayerTests passed (19/19 test cases).")
     }
@@ -796,7 +796,7 @@ public struct Stage9MultiFileMultiLayerTests {
         print("    TC18: Settings Radial Style Preview Choreography & Binding passed.")
     }
 
-    private static func testTC19_MainLayerPaginationAndRadialSliceParity() async throws {
+    private static func testTC19_MainLayerPaginationAndRadialSliceParity(tempDir: URL) async throws {
         // 1. JPEG slice parity (both explicit and UserDefaults fallback)
         let suiteName = "com.lemonin.tests.stage9.tc19.\(UUID().uuidString)"
         guard let testDefaults = UserDefaults(suiteName: suiteName) else {
@@ -818,18 +818,45 @@ public struct Stage9MultiFileMultiLayerTests {
         let fallbackSlices = prefs.enabledSlices(for: SourceCategory.from(url: jpegURL)).filter { target in
             !target.matches(fileExtension: "jpeg") && engine.canConvert(from: jpegURL, to: target)
         }
-        assert(fallbackSlices == [.pdf, .webp, .png, .heic, .tiff], "JPEG fallback slices must include .heic and show 5 formats, got \(fallbackSlices)")
+        assert(fallbackSlices == [.pdf, .webp, .png, .heic, .tiff, .gif], "JPEG fallback slices must include .heic and .gif and show 6 formats, got \(fallbackSlices)")
 
         prefs.setEnabledSlices(SourceCategory.image.allPossibleTargetFormats, for: .image)
         let explicitSlices = prefs.enabledSlices(for: .image).filter { target in
             !target.matches(fileExtension: "jpeg") && engine.canConvert(from: jpegURL, to: target)
         }
-        assert(explicitSlices == [.pdf, .webp, .png, .heic, .tiff], "JPEG explicit slices must match fallback 5 formats")
+        assert(explicitSlices == [.pdf, .webp, .png, .heic, .tiff, .gif], "JPEG explicit slices must match fallback 6 formats")
 
         assert(SourceCategory.from(url: gifURL) == .video, "GIF must map to .video")
         assert(engine.canConvert(from: gifURL, to: .mp4), "GIF must convert to MP4")
         assert(!engine.canConvert(from: gifURL, to: .m4a), "GIF must not convert to M4A")
         assert(!engine.canConvert(from: gifURL, to: .png), "GIF must not convert to PNG under .video")
+
+        // Real image-to-GIF conversions (PNG, JPEG, SVG -> GIF)
+        let pngSource = tempDir.appendingPathComponent("tc19_source.png")
+        let jpgSource = tempDir.appendingPathComponent("tc19_source.jpg")
+        let svgSource = tempDir.appendingPathComponent("tc19_source.svg")
+        try createSyntheticImage(at: pngSource, format: .png, width: 24, height: 18)
+        try createSyntheticImage(at: jpgSource, format: .jpeg, width: 24, height: 18)
+        try "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"18\"><rect width=\"24\" height=\"18\" fill=\"#ffcc00\"/></svg>"
+            .write(to: svgSource, atomically: true, encoding: .utf8)
+
+        for src in [pngSource, jpgSource, svgSource] {
+            assert(engine.canConvert(from: src, to: .gif), "\(src.pathExtension) must be convertible to .gif")
+            let gifOut = try await engine.convert(from: src, to: .gif, destinationFolder: tempDir)
+            assert(gifOut.pathExtension.lowercased() == "gif", "Output extension must be .gif")
+            assert(FileManager.default.fileExists(atPath: gifOut.path), "GIF output must exist")
+            guard let imgSrc = CGImageSourceCreateWithURL(gifOut as CFURL, nil),
+                  CGImageSourceGetType(imgSrc) as String? == UTType.gif.identifier,
+                  CGImageSourceGetCount(imgSrc) >= 1,
+                  let decoded = CGImageSourceCreateImageAtIndex(imgSrc, 0, nil) else {
+                fatalError("Converted GIF from \(src.lastPathComponent) must be a valid decodable GIF")
+            }
+            if src == svgSource {
+                assert(decoded.width >= 24 && decoded.height >= 18, "Decoded SVG->GIF dimensions must be at least 24x18 (got \(decoded.width)x\(decoded.height))")
+            } else {
+                assert(decoded.width == 24 && decoded.height == 18, "Decoded GIF dimensions must match source (got \(decoded.width)x\(decoded.height))")
+            }
+        }
 
         // 2. Main-layer pagination
         let eightItems: [LemonSliceItem] = [

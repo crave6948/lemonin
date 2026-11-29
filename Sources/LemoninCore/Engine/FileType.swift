@@ -116,7 +116,7 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
     public var defaultTargetFormats: [TargetFormat] {
         switch self {
         case .image:
-            return [.pdf, .webp, .jpeg, .png, .heic, .tiff]
+            return [.pdf, .webp, .jpeg, .png, .heic, .tiff, .gif]
         case .pdf:
             return [.png, .jpeg]
         case .video:
@@ -131,7 +131,7 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
     public var allPossibleTargetFormats: [TargetFormat] {
         switch self {
         case .image:
-            return [.pdf, .webp, .jpeg, .png, .heic, .tiff]
+            return [.pdf, .webp, .jpeg, .png, .heic, .tiff, .gif]
         case .pdf:
             return [.png, .jpeg, .tiff, .webp, .heic]
         case .video:

@@ -41,6 +41,7 @@ struct FileTypeTests {
         assert(imageSlices.contains(.webp))
         assert(imageSlices.contains(.jpeg))
         assert(imageSlices.contains(.heic), "Image default slices must include .heic")
+        assert(imageSlices.contains(.gif), "Image default slices must include .gif")
         assert(!imageSlices.contains(.mp4), "Image slices must not include .mp4")
         
         let videoSlices = SourceCategory.video.defaultTargetFormats

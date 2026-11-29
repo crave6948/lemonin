@@ -132,7 +132,7 @@ struct AppPreferencesTests {
         let deduplicated = prefs.enabledSlices(for: .image)
         assert(deduplicated == [.png, .webp, .jpeg, .pdf], "Should remove duplicates while preserving first occurrence")
 
-        let allImageSlices: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff]
+        let allImageSlices: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff, .gif]
         prefs.setEnabledSlices(allImageSlices, for: .image)
         assert(prefs.enabledSlices(for: .image) == allImageSlices, "Should preserve all valid image slices")
 
@@ -140,7 +140,7 @@ struct AppPreferencesTests {
         let tenSlices: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff, .m4a, .mp4, .gif, .txt]
         defaults.set(tenSlices.map(\.rawValue), forKey: AppPreferences.Key.enabledSlicesPrefix + "image")
         let filteredImage = prefs.enabledSlices(for: .image)
-        assert(filteredImage == allImageSlices, "enabledSlices(for: .image) must skip legacy .mp4 and unsupported formats")
+        assert(filteredImage == allImageSlices, "enabledSlices(for: .image) must skip legacy .mp4 and unsupported formats while keeping .gif")
 
         // Verify legacy .mp4-only UserDefaults for .image falls back to defaultTargetFormats
         defaults.set(["mp4"], forKey: AppPreferences.Key.enabledSlicesPrefix + "image")

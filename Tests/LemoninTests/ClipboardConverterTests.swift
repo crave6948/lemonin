@@ -63,8 +63,8 @@ struct ClipboardConverterTests {
         let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let targets = converter.availableTargets()
 
-        let expectedDefault: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff]
-        assert(targets == expectedDefault, "Default raw image targets must match enabled .image slices [PDF, WebP, JPEG, PNG, HEIC, TIFF], got \(targets)")
+        let expectedDefault: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff, .gif]
+        assert(targets == expectedDefault, "Default raw image targets must match enabled .image slices [PDF, WebP, JPEG, PNG, HEIC, TIFF, GIF], got \(targets)")
 
         prefs.setEnabledSlices([.heic, .png, .webp], for: .image)
         assert(converter.availableTargets() == [.heic, .png, .webp], "Raw image targets must respect custom slice order and enabled set")
@@ -105,7 +105,7 @@ struct ClipboardConverterTests {
         let zip1 = tempDir.appendingPathComponent("slice_archive.zip")
 
         mockClipboard.stagedContent = .fileURLs([png1])
-        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .heic, .tiff])
+        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .heic, .tiff, .gif])
         prefs.setEnabledSlices([.heic, .webp], for: .image)
         assert(converter.availableTargets() == [.heic, .webp])
         prefs.setEnabledSlices([.png], for: .image)
@@ -145,7 +145,7 @@ struct ClipboardConverterTests {
 
         prefs.setEnabledSlices(SourceCategory.image.defaultTargetFormats, for: .image)
         mockClipboard.stagedContent = .fileURLs([png1, png2])
-        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .heic, .tiff])
+        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .heic, .tiff, .gif])
         prefs.setEnabledSlices([.tiff, .webp], for: .image)
         assert(converter.availableTargets() == [.tiff, .webp])
 
