@@ -262,10 +262,20 @@ public final class DragTargetView: NSView {
             return false
         }
 
+        let visibleItems = LemonRadialViewModel.paginatedMainItems(
+            from: items,
+            pageIndex: hostView.viewModel.mainPageIndex
+        ).items
+
         switch hostView.viewModel.navigationLevel {
         case .main:
-            if let hovered = hostView.viewModel.hoveredIndex, hovered >= 0, hovered < items.count {
-                let item = items[hovered]
+            if let hovered = hostView.viewModel.hoveredIndex, hovered >= 0, hovered < visibleItems.count {
+                let item = visibleItems[hovered]
+                if item.isPaginationControl {
+                    onCancel?()
+                    hostView.viewModel.clearHover()
+                    return false
+                }
                 dispatchDropItem(item, payload: payload)
                 hostView.viewModel.clearHover()
                 return true
@@ -287,8 +297,13 @@ public final class DragTargetView: NSView {
                     dispatchDropSubOption(subOption, payload: payload)
                     hostView.viewModel.clearHover()
                     return true
-                } else if let hovered = hostView.viewModel.hoveredIndex, hovered >= 0, hovered < items.count {
-                    let item = items[hovered]
+                } else if let hovered = hostView.viewModel.hoveredIndex, hovered >= 0, hovered < visibleItems.count {
+                    let item = visibleItems[hovered]
+                    if item.isPaginationControl {
+                        onCancel?()
+                        hostView.viewModel.clearHover()
+                        return false
+                    }
                     dispatchDropItem(item, payload: payload)
                     hostView.viewModel.clearHover()
                     return true

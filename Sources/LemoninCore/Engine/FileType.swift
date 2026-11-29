@@ -100,11 +100,11 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
     public static func from(url: URL) -> SourceCategory {
         let ext = url.pathExtension.lowercased()
         switch ext {
-        case "png", "jpg", "jpeg", "webp", "heic", "tiff", "tif", "bmp", "gif", "svg":
+        case "png", "jpg", "jpeg", "webp", "heic", "tiff", "tif", "bmp", "svg":
             return .image
         case "pdf":
             return .pdf
-        case "mp4", "mov", "m4v", "mkv", "avi":
+        case "mp4", "mov", "m4v", "mkv", "avi", "gif":
             return .video
         case "txt", "md", "markdown":
             return .text
@@ -116,7 +116,7 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
     public var defaultTargetFormats: [TargetFormat] {
         switch self {
         case .image:
-            return [.pdf, .webp, .jpeg, .png, .tiff, .mp4]
+            return [.pdf, .webp, .jpeg, .png, .heic, .tiff]
         case .pdf:
             return [.png, .jpeg]
         case .video:
@@ -131,7 +131,7 @@ public enum SourceCategory: String, CaseIterable, Identifiable, Equatable, Senda
     public var allPossibleTargetFormats: [TargetFormat] {
         switch self {
         case .image:
-            return [.pdf, .webp, .jpeg, .png, .heic, .tiff, .mp4]
+            return [.pdf, .webp, .jpeg, .png, .heic, .tiff]
         case .pdf:
             return [.png, .jpeg, .tiff, .webp, .heic]
         case .video:

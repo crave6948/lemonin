@@ -73,7 +73,36 @@ public struct ActiveDwellState: Equatable, Sendable {
 
 @MainActor
 public final class LemonRadialViewModel: ObservableObject, Sendable {
+    public nonisolated static let maxSinglePageMainSlices = 8
+    public nonisolated static let mainPageSize = 6
+
+    /// Splits main-layer items into pages when exceeding `maxSinglePageMainSlices`,
+    /// inserting `.previousPage` / `.nextPage` navigation slices matching sub-layer pagination.
+    public nonisolated static func paginatedMainItems(
+        from allItems: [LemonSliceItem],
+        pageIndex: Int
+    ) -> (items: [LemonSliceItem], totalPages: Int) {
+        guard allItems.count > maxSinglePageMainSlices else {
+            return (items: allItems, totalPages: 1)
+        }
+        let totalPages = max(1, Int(ceil(Double(allItems.count) / Double(mainPageSize))))
+        let safePage = min(max(0, pageIndex), totalPages - 1)
+        let startIndex = safePage * mainPageSize
+        let endIndex = min(startIndex + mainPageSize, allItems.count)
+
+        var result: [LemonSliceItem] = []
+        if safePage > 0 {
+            result.append(.previousPage)
+        }
+        result.append(contentsOf: allItems[startIndex..<endIndex])
+        if safePage < totalPages - 1 {
+            result.append(.nextPage)
+        }
+        return (items: result, totalPages: totalPages)
+    }
+
     @Published public var hoveredIndex: Int? = nil
+    @Published public var mainPageIndex: Int = 0
     @Published public var navigationLevel: RadialNavigationLevel = .main
     @Published public var hoveredSubIndex: Int? = nil
     @Published public var radialStyle: RadialMenuStyle = .concentric
@@ -104,6 +133,8 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     public var paginationDwellDuration: TimeInterval = 0.5
     public private(set) var paginationDwellArmed: Bool = true
     private var activePaginationAction: SubSliceAction? = nil
+    private var mainPaginationDwellTask: Task<Void, Never>? = nil
+    private var activeMainPaginationItem: LemonSliceItem? = nil
 
     public var onDwellTriggered: ((Int) -> Void)?
     public var subOptionsProvider: SliceSubOptionsProvider
@@ -143,13 +174,14 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             )
 
         case .subLayer(let parentIndex, let parentItem, let subOptions, let pageIndex, let totalPages):
+            let visibleItems = Self.paginatedMainItems(from: items, pageIndex: mainPageIndex).items
             if radialStyle == .concentric {
                 handleConcentricHover(
                     at: location,
                     center: center,
                     geometry: geometry,
                     parentIndex: parentIndex,
-                    parentTotalCount: items.count,
+                    parentTotalCount: visibleItems.count,
                     parentItem: parentItem,
                     subOptions: subOptions,
                     items: items,
@@ -184,6 +216,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
 
     public func clearHover() {
         guard !visualPhase.isExiting else {
+            cancelMainPaginationDwell()
             cancelPaginationDwell()
             cancelBackDwell()
             cancelDwell()
@@ -200,7 +233,8 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         items: [LemonSliceItem],
         sourceURLs: [URL]
     ) {
-        let newIndex = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: items.count)
+        let visibleItems = Self.paginatedMainItems(from: items, pageIndex: mainPageIndex).items
+        let newIndex = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: visibleItems.count)
 
         if newIndex != hoveredIndex {
             hoveredIndex = newIndex
@@ -209,8 +243,17 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
             }
         }
 
-        if let idx = newIndex, idx < items.count {
-            let item = items[idx]
+        if let idx = newIndex, idx < visibleItems.count {
+            let item = visibleItems[idx]
+            if item.isPaginationControl {
+                cancelDwell()
+                handleMainPaginationDwell(sliceIndex: idx, item: item, totalItemsCount: items.count)
+                return
+            }
+
+            cancelMainPaginationDwell()
+            paginationDwellArmed = true
+
             let (options, totalPages) = subOptionsProvider.subOptions(for: item, sourceURLs: sourceURLs, pageIndex: 0, pageSize: 4)
 
             if !options.isEmpty {
@@ -245,8 +288,56 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                 cancelDwell()
             }
         } else {
+            cancelMainPaginationDwell()
+            paginationDwellArmed = true
             cancelDwell()
         }
+    }
+
+    private func handleMainPaginationDwell(sliceIndex: Int, item: LemonSliceItem, totalItemsCount: Int) {
+        guard item.isPaginationControl else { return }
+        guard paginationDwellArmed else { return }
+        if activeMainPaginationItem != item {
+            cancelMainPaginationDwell()
+            activeMainPaginationItem = item
+        }
+        if mainPaginationDwellTask == nil {
+            let delta = (item == .nextPage) ? 1 : -1
+            activeDwell = ActiveDwellState(
+                target: .mainSlice(index: sliceIndex),
+                startUptime: ProcessInfo.processInfo.systemUptime,
+                duration: paginationDwellDuration
+            )
+            mainPaginationDwellTask = Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                do {
+                    let durationNanos = UInt64(self.paginationDwellDuration * 1_000_000_000)
+                    try await Task.sleep(nanoseconds: durationNanos)
+                    guard !Task.isCancelled else { return }
+
+                    self.changeMainPage(delta: delta, totalItemsCount: totalItemsCount)
+                    self.paginationDwellArmed = false
+                    self.mainPaginationDwellTask = nil
+                } catch {
+                }
+            }
+        }
+    }
+
+    public func changeMainPage(delta: Int, totalItemsCount: Int) {
+        let totalPages = totalItemsCount <= Self.maxSinglePageMainSlices
+            ? 1
+            : max(1, Int(ceil(Double(totalItemsCount) / Double(Self.mainPageSize))))
+        let newPage = mainPageIndex + delta
+        guard newPage >= 0 && newPage < totalPages else { return }
+
+        mainPageIndex = newPage
+        hoveredIndex = nil
+        paginationDwellArmed = false
+        cancelMainPaginationDwell()
+        cancelDwell()
+        activeDwell = nil
+        SoundFeedback.shared.playHoverSound()
     }
 
     private func handleConcentricHover(
@@ -487,6 +578,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     public func navigateBackToMain() {
+        cancelMainPaginationDwell()
         cancelBackDwell()
         cancelPaginationDwell()
         cancelDwell()
@@ -496,6 +588,17 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         self.navigationLevel = .main
         self.hoveredSubIndex = nil
         SoundFeedback.shared.playHoverSound()
+    }
+
+    public func cancelMainPaginationDwell() {
+        mainPaginationDwellTask?.cancel()
+        mainPaginationDwellTask = nil
+        if activeMainPaginationItem != nil {
+            activeMainPaginationItem = nil
+            if case .mainSlice = activeDwell?.target {
+                activeDwell = nil
+            }
+        }
     }
 
     public func cancelPaginationDwell() {
@@ -556,6 +659,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     public func beginExit(_ phase: OverlayVisualPhase) -> TimeInterval {
         guard phase.isExiting else { return 0.0 }
 
+        cancelMainPaginationDwell()
         cancelPaginationDwell()
         cancelBackDwell()
         cancelDwell()
@@ -633,6 +737,8 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     public func resetState() {
+        cancelMainPaginationDwell()
+        cancelMainPaginationDwell()
         cancelPaginationDwell()
         cancelBackDwell()
         cancelDwell()
@@ -643,6 +749,7 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         exitSnapshot = nil
         exitProgress = 0.0
         visualPhase = .interactive
+        mainPageIndex = 0
         navigationLevel = .main
         hoveredIndex = nil
         hoveredSubIndex = nil

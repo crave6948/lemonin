@@ -133,7 +133,7 @@ public struct DefaultSliceSubOptionsProvider: SliceSubOptionsProvider {
 
             return (options: result, totalPages: totalPages)
 
-        case .pipeline:
+        case .pipeline, .previousPage, .nextPage:
             return (options: [], totalPages: 0)
         }
     }

@@ -63,8 +63,8 @@ struct ClipboardConverterTests {
         let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
         let targets = converter.availableTargets()
 
-        let expectedDefault: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .tiff]
-        assert(targets == expectedDefault, "Default raw image targets must match enabled .image slices [PDF, WebP, JPEG, PNG, TIFF], got \(targets)")
+        let expectedDefault: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff]
+        assert(targets == expectedDefault, "Default raw image targets must match enabled .image slices [PDF, WebP, JPEG, PNG, HEIC, TIFF], got \(targets)")
 
         prefs.setEnabledSlices([.heic, .png, .webp], for: .image)
         assert(converter.availableTargets() == [.heic, .png, .webp], "Raw image targets must respect custom slice order and enabled set")
@@ -105,17 +105,17 @@ struct ClipboardConverterTests {
         let zip1 = tempDir.appendingPathComponent("slice_archive.zip")
 
         mockClipboard.stagedContent = .fileURLs([png1])
-        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .tiff])
+        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .heic, .tiff])
         prefs.setEnabledSlices([.heic, .webp], for: .image)
         assert(converter.availableTargets() == [.heic, .webp])
         prefs.setEnabledSlices([.png], for: .image)
         assert(converter.availableTargets().isEmpty, "Single PNG when only .png slice is enabled must have no targets")
 
         mockClipboard.stagedContent = .fileURLs([gif1])
-        prefs.setEnabledSlices([.mp4, .png], for: .image)
-        assert(converter.availableTargets() == [.mp4, .png])
-        prefs.setEnabledSlices([.png, .webp], for: .image)
-        assert(converter.availableTargets() == [.png, .webp])
+        assert(converter.availableTargets() == [.mp4], "GIF in .video category should offer MP4")
+        prefs.setEnabledSlices([.m4a], for: .video)
+        assert(converter.availableTargets().isEmpty, "GIF when only .m4a is enabled in .video must have no targets")
+        prefs.setEnabledSlices(SourceCategory.video.defaultTargetFormats, for: .video)
 
         mockClipboard.stagedContent = .fileURLs([pdf1])
         assert(converter.availableTargets() == [.png, .jpeg])
@@ -145,7 +145,7 @@ struct ClipboardConverterTests {
 
         prefs.setEnabledSlices(SourceCategory.image.defaultTargetFormats, for: .image)
         mockClipboard.stagedContent = .fileURLs([png1, png2])
-        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .tiff])
+        assert(converter.availableTargets() == [.pdf, .webp, .jpeg, .heic, .tiff])
         prefs.setEnabledSlices([.tiff, .webp], for: .image)
         assert(converter.availableTargets() == [.tiff, .webp])
 

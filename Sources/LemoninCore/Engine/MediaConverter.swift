@@ -20,8 +20,8 @@ public struct MediaConverter: FormatConverter {
     
     public func canConvert(from sourceURL: URL, to target: TargetFormat) -> Bool {
         let ext = sourceURL.pathExtension.lowercased()
-        if ext == "gif" && target == .mp4 {
-            return true
+        if ext == "gif" {
+            return target == .mp4
         }
         let category = SourceCategory.from(url: sourceURL)
         return category == .video && supportedTargets.contains(target)

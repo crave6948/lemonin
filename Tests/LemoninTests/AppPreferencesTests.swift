@@ -132,11 +132,24 @@ struct AppPreferencesTests {
         let deduplicated = prefs.enabledSlices(for: .image)
         assert(deduplicated == [.png, .webp, .jpeg, .pdf], "Should remove duplicates while preserving first occurrence")
 
-        let nineSlices: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff, .m4a, .mp4, .gif]
-        prefs.setEnabledSlices(nineSlices, for: .image)
-        let capped = prefs.enabledSlices(for: .image)
-        assert(capped.count == 8, "Must cap at 8 slices max")
-        assert(capped == Array(nineSlices.prefix(8)), "Must preserve the first 8 slices")
+        let allImageSlices: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff]
+        prefs.setEnabledSlices(allImageSlices, for: .image)
+        assert(prefs.enabledSlices(for: .image) == allImageSlices, "Should preserve all valid image slices")
+
+        // Verify > 8 slices are no longer truncated at 8 when saved
+        let tenSlices: [TargetFormat] = [.pdf, .webp, .jpeg, .png, .heic, .tiff, .m4a, .mp4, .gif, .txt]
+        defaults.set(tenSlices.map(\.rawValue), forKey: AppPreferences.Key.enabledSlicesPrefix + "image")
+        let filteredImage = prefs.enabledSlices(for: .image)
+        assert(filteredImage == allImageSlices, "enabledSlices(for: .image) must skip legacy .mp4 and unsupported formats")
+
+        // Verify legacy .mp4-only UserDefaults for .image falls back to defaultTargetFormats
+        defaults.set(["mp4"], forKey: AppPreferences.Key.enabledSlicesPrefix + "image")
+        assert(prefs.enabledSlices(for: .image) == SourceCategory.image.defaultTargetFormats, "Legacy .mp4-only image slices must fall back to defaultTargetFormats")
+
+        // Verify setEnabledSlices does not cap at 8
+        prefs.setEnabledSlices(tenSlices, for: .image)
+        let storedRaw = defaults.stringArray(forKey: AppPreferences.Key.enabledSlicesPrefix + "image")
+        assert(storedRaw?.count == 10, "setEnabledSlices must not cap at 8")
     }
 
     static func testSliceMinimumConstraint() {
