@@ -316,8 +316,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
                     guard !Task.isCancelled else { return }
 
                     self.changeMainPage(delta: delta, totalItemsCount: totalItemsCount)
-                    self.paginationDwellArmed = false
-                    self.mainPaginationDwellTask = nil
                 } catch {
                 }
             }
@@ -332,9 +330,14 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
         guard newPage >= 0 && newPage < totalPages else { return }
 
         mainPageIndex = newPage
+        navigationLevel = .main
         hoveredIndex = nil
+        hoveredSubIndex = nil
+        backDwellArmed = false
         paginationDwellArmed = false
         cancelMainPaginationDwell()
+        cancelPaginationDwell()
+        cancelBackDwell()
         cancelDwell()
         activeDwell = nil
         SoundFeedback.shared.playHoverSound()
@@ -623,9 +626,11 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     public func cancelDwell() {
         dwellTask?.cancel()
         dwellTask = nil
-        currentDwellIndex = nil
-        if case .mainSlice = activeDwell?.target {
-            activeDwell = nil
+        if currentDwellIndex != nil {
+            currentDwellIndex = nil
+            if case .mainSlice = activeDwell?.target {
+                activeDwell = nil
+            }
         }
     }
 
@@ -737,7 +742,6 @@ public final class LemonRadialViewModel: ObservableObject, Sendable {
     }
 
     public func resetState() {
-        cancelMainPaginationDwell()
         cancelMainPaginationDwell()
         cancelPaginationDwell()
         cancelBackDwell()

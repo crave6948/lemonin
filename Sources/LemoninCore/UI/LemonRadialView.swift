@@ -826,7 +826,8 @@ public struct LemonRadialView: View {
                         let pageInfo = paginatedMain
                         let displayedItems = pageInfo.items
                         if pageInfo.totalPages > 1 {
-                            Text("Page \(viewModel.mainPageIndex + 1)/\(pageInfo.totalPages)")
+                            let safePage = min(max(0, viewModel.mainPageIndex), pageInfo.totalPages - 1)
+                            Text("Page \(safePage + 1)/\(pageInfo.totalPages)")
                                 .font(.system(size: 9, weight: .semibold, design: .rounded))
                                 .foregroundColor(.secondary)
                         }

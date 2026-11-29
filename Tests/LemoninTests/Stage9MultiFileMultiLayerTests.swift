@@ -852,19 +852,49 @@ public struct Stage9MultiFileMultiLayerTests {
         assert(midPage.totalPages == 3, "13 items must span 3 pages")
         assert(midPage.items.first == .previousPage && midPage.items.last == .nextPage && midPage.items.count == 8, "Middle page must have Prev + 6 items + Next")
 
-        // 3. ViewModel page navigation & resetState
+        // 3. ViewModel page navigation, sub-layer reset, & main-layer dwell lifecycle
+        let vm = await MainActor.run {
+            let viewModel = LemonRadialViewModel(paginationDwellDuration: 0.05)
+            assert(viewModel.mainPageIndex == 0)
+            viewModel.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
+            assert(viewModel.mainPageIndex == 1, "changeMainPage(+1) must advance to page 1")
+            viewModel.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
+            assert(viewModel.mainPageIndex == 1, "changeMainPage out of bounds must clamp")
+            viewModel.activateSubLayer(parentIndex: 1, parentItem: .format(.pdf), options: [.pdfSingle, .pdfMerge])
+            viewModel.changeMainPage(delta: -1, totalItemsCount: tenItems.count)
+            assert(viewModel.mainPageIndex == 0, "changeMainPage(-1) must return to page 0")
+            assert(viewModel.navigationLevel == .main, "changeMainPage must reset navigationLevel to .main")
+            assert(viewModel.hoveredSubIndex == nil, "changeMainPage must clear hoveredSubIndex")
+            viewModel.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
+            viewModel.resetState()
+            assert(viewModel.mainPageIndex == 0, "resetState must reset mainPageIndex to 0")
+            return viewModel
+        }
+
+        // 4. Main-layer pagination dwell arc persistence across repeated cursor updates
+        let geometry = RadialMenuGeometry()
+        let center = CGPoint(x: 190, y: 190)
+        let nextAngles = geometry.sliceAngles(index: 6, totalCount: 7)
+        let nextMidRad = ((nextAngles.startDegrees + nextAngles.endDegrees) / 2.0) * .pi / 180.0
+        let nextPoint1 = CGPoint(x: center.x + CGFloat(75.0 * cos(nextMidRad)), y: center.y + CGFloat(75.0 * sin(nextMidRad)))
+        let nextPoint2 = CGPoint(x: center.x + CGFloat(80.0 * cos(nextMidRad)), y: center.y + CGFloat(80.0 * sin(nextMidRad)))
+
         await MainActor.run {
-            let vm = LemonRadialViewModel(paginationDwellDuration: 0.05)
-            assert(vm.mainPageIndex == 0)
-            vm.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
-            assert(vm.mainPageIndex == 1, "changeMainPage(+1) must advance to page 1")
-            vm.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
-            assert(vm.mainPageIndex == 1, "changeMainPage out of bounds must clamp")
-            vm.changeMainPage(delta: -1, totalItemsCount: tenItems.count)
-            assert(vm.mainPageIndex == 0, "changeMainPage(-1) must return to page 0")
-            vm.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
-            vm.resetState()
-            assert(vm.mainPageIndex == 0, "resetState must reset mainPageIndex to 0")
+            vm.updateCursor(at: nextPoint1, center: center, geometry: geometry, items: tenItems, sourceURLs: [])
+            assert(vm.hoveredIndex == 6, "Must hover .nextPage at index 6")
+            assert(vm.activeDwell?.target == .mainSlice(index: 6), "Initial hover on .nextPage must start dwell arc")
+
+            // Repeated cursor move on the same pagination slice must NOT wipe activeDwell
+            vm.updateCursor(at: nextPoint2, center: center, geometry: geometry, items: tenItems, sourceURLs: [])
+            assert(vm.activeDwell?.target == .mainSlice(index: 6), "Repeated cursor updates on .nextPage must preserve activeDwell")
+        }
+
+        try await Task.sleep(nanoseconds: 90_000_000)
+
+        await MainActor.run {
+            assert(vm.mainPageIndex == 1, "Main-layer pagination dwell must advance to page 1")
+            assert(vm.activeDwell == nil, "activeDwell must clear after page flip")
+            assert(!vm.paginationDwellArmed, "paginationDwellArmed must disarm after page flip")
         }
 
         print("    TC19: Main-Layer Pagination & Radial Slice Parity passed.")
