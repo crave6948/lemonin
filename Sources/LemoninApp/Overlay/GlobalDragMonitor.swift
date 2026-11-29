@@ -1149,7 +1149,7 @@ public final class GlobalDragMonitor: ObservableObject {
                     case .text(let rawText):
                         self.performTextPipeline(text: rawText, pipeline: pipeline)
                     }
-                case .pipelinesHub:
+                case .pipelinesHub, .previousPage, .nextPage:
                     self.stateMachine.cancel()
                     self.dismissOverlay(reason: .explicitCancel)
                 }

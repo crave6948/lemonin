@@ -47,6 +47,14 @@ public struct LemonRadialView: View {
         }
     }
 
+    private var paginatedMain: (items: [LemonSliceItem], totalPages: Int) {
+        LemonRadialViewModel.paginatedMainItems(from: items, pageIndex: viewModel.mainPageIndex)
+    }
+
+    private var visibleItems: [LemonSliceItem] {
+        paginatedMain.items
+    }
+
     private var effectiveSourceURLs: [URL] {
         if !sourceURLs.isEmpty { return sourceURLs }
         if let sourceURL = sourceURL { return [sourceURL] }
@@ -402,11 +410,12 @@ public struct LemonRadialView: View {
         let isExiting = viewModel.visualPhase.isExiting
         let reduceMotion = isReduceMotionEnabled
         let activeHover = activeMainHoverIndex
+        let displayedItems = visibleItems
 
-        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+        ForEach(Array(displayedItems.enumerated()), id: \.element.id) { index, item in
             let display = geometry.displaySliceGeometry(
                 index: index,
-                totalCount: items.count,
+                totalCount: displayedItems.count,
                 hoveredIndex: activeHover,
                 reduceMotion: reduceMotion
             )
@@ -421,7 +430,7 @@ public struct LemonRadialView: View {
             let targetRadialLift: CGFloat = baseRadialLift * CGFloat(1.0 - exitMetrics.sliceCollapse)
             let labelMidRadius: CGFloat = (CGFloat(display.innerRadius) + targetOuterRadius) / 2.0
             let showLabel = !isExiting || (targetOuterRadius - CGFloat(display.innerRadius) > 22.0)
-            let timing = RadialMenuGeometry.entranceTiming(index: index, totalCount: items.count)
+            let timing = RadialMenuGeometry.entranceTiming(index: index, totalCount: displayedItems.count)
             let sliceBloomAnimation: Animation? = (isEntering || isExiting)
                 ? nil
                 : (reduceMotion
@@ -526,9 +535,10 @@ public struct LemonRadialView: View {
         ForEach(entries) { entry in
             let subIndex = entry.index
             let subOption = entry.option
+            let parentTotal = visibleItems.count
             let display = geometry.fannedConcentricSubSliceGeometry(
                 parentIndex: parentIndex,
-                parentTotalCount: items.count,
+                parentTotalCount: parentTotal,
                 subIndex: subIndex,
                 subTotalCount: subOptions.count,
                 hoveredSubIndex: hoveredSubIndex,
@@ -537,7 +547,7 @@ public struct LemonRadialView: View {
             )
             let unfolded = geometry.displayConcentricSubSliceGeometry(
                 parentIndex: parentIndex,
-                parentTotalCount: items.count,
+                parentTotalCount: parentTotal,
                 subIndex: subIndex,
                 subTotalCount: subOptions.count,
                 hoveredSubIndex: hoveredSubIndex,
@@ -813,11 +823,25 @@ public struct LemonRadialView: View {
                 VStack(spacing: 2) {
                     switch effectiveNavigationLevel {
                     case .main:
-                        if let hovered = effectiveHoveredIndex, hovered < items.count {
-                            Text("→ \(items[hovered].displayName)")
+                        let pageInfo = paginatedMain
+                        let displayedItems = pageInfo.items
+                        if pageInfo.totalPages > 1 {
+                            let safePage = min(max(0, viewModel.mainPageIndex), pageInfo.totalPages - 1)
+                            Text("Page \(safePage + 1)/\(pageInfo.totalPages)")
+                                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                                .foregroundColor(.secondary)
+                        }
+                        if let hovered = effectiveHoveredIndex, hovered < displayedItems.count {
+                            let hoveredItem = displayedItems[hovered]
+                            Text(hoveredItem.isPaginationControl ? hoveredItem.displayName : "→ \(hoveredItem.displayName)")
                                 .font(.system(size: 12, weight: .bold, design: .rounded))
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
+                            if hoveredItem.isPaginationControl {
+                                Text("Hold 0.5s")
+                                    .font(.system(size: 8, weight: .medium, design: .rounded))
+                                    .foregroundColor(.secondary)
+                            }
                         } else if let sourceURL = effectiveSourceURLs.first {
                             if let cachedSourceIcon {
                                 Image(nsImage: cachedSourceIcon)
@@ -876,8 +900,8 @@ public struct LemonRadialView: View {
                                     .font(.system(size: 8, weight: .medium, design: .rounded))
                                     .foregroundColor(.secondary)
                             }
-                        } else if parentIndex < items.count {
-                            Text(items[parentIndex].displayName)
+                        } else if parentIndex < visibleItems.count {
+                            Text(visibleItems[parentIndex].displayName)
                                 .font(.system(size: 11, weight: .bold, design: .rounded))
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
@@ -893,12 +917,20 @@ public struct LemonRadialView: View {
     }
 
     private func handleEndedGesture(at location: CGPoint, center: CGPoint) {
+        let displayedItems = visibleItems
         switch viewModel.navigationLevel {
         case .main:
-            let selected = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: items.count)
-            if let selectedIndex = selected, selectedIndex < items.count {
+            let selected = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: displayedItems.count)
+            if let selectedIndex = selected, selectedIndex < displayedItems.count {
+                let chosenItem = displayedItems[selectedIndex]
+                if chosenItem == .previousPage {
+                    viewModel.changeMainPage(delta: -1, totalItemsCount: items.count)
+                    return
+                } else if chosenItem == .nextPage {
+                    viewModel.changeMainPage(delta: 1, totalItemsCount: items.count)
+                    return
+                }
                 SoundFeedback.shared.playSuccessSound()
-                let chosenItem = items[selectedIndex]
                 onSelectItem?(chosenItem)
                 if case .format(let fmt) = chosenItem {
                     onSelect?(fmt)
@@ -914,7 +946,7 @@ public struct LemonRadialView: View {
                     at: location,
                     center: center,
                     parentIndex: parentIndex,
-                    parentTotalCount: items.count,
+                    parentTotalCount: displayedItems.count,
                     subTotalCount: subOptions.count
                 ) {
                     let option = subOptions[subIdx]
@@ -927,9 +959,16 @@ public struct LemonRadialView: View {
                         onSelectSubOption?(option)
                         viewModel.clearHover()
                     }
-                } else if let innerIdx = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: items.count), innerIdx < items.count {
+                } else if let innerIdx = geometry.hoveredSliceIndex(at: location, center: center, sliceCount: displayedItems.count), innerIdx < displayedItems.count {
+                    let chosenItem = displayedItems[innerIdx]
+                    if chosenItem == .previousPage {
+                        viewModel.changeMainPage(delta: -1, totalItemsCount: items.count)
+                        return
+                    } else if chosenItem == .nextPage {
+                        viewModel.changeMainPage(delta: 1, totalItemsCount: items.count)
+                        return
+                    }
                     SoundFeedback.shared.playSuccessSound()
-                    let chosenItem = items[innerIdx]
                     onSelectItem?(chosenItem)
                     if case .format(let fmt) = chosenItem {
                         onSelect?(fmt)

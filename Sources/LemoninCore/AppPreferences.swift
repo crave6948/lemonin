@@ -254,7 +254,10 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         guard let rawValues = defaults.stringArray(forKey: key) else {
             return category.defaultTargetFormats
         }
-        let formats = rawValues.compactMap { TargetFormat(rawValue: $0) }
+        let allowed = Set(category.allPossibleTargetFormats)
+        let formats = rawValues
+            .compactMap { TargetFormat(rawValue: $0) }
+            .filter { allowed.contains($0) }
         return formats.isEmpty ? category.defaultTargetFormats : formats
     }
 
@@ -267,8 +270,7 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         }
 
         guard !unique.isEmpty else { return }
-        let capped = Array(unique.prefix(8))
-        let rawValues = capped.map { $0.rawValue }
+        let rawValues = unique.map { $0.rawValue }
 
         objectWillChange.send()
         defaults.set(rawValues, forKey: sliceKey(for: category))

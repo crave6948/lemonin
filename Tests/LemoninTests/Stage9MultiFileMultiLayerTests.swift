@@ -37,8 +37,9 @@ public struct Stage9MultiFileMultiLayerTests {
         try await testTC16_PaginationDwellLifecycleAndDebounce()
         try await testTC17_BackSliceInitialOverlapGuard()
         try await testTC18_RadialStylePreviewChoreography()
+        try await testTC19_MainLayerPaginationAndRadialSliceParity(tempDir: tempDir)
 
-        print("  ✔ Stage9MultiFileMultiLayerTests passed (18/18 test cases).")
+        print("  ✔ Stage9MultiFileMultiLayerTests passed (19/19 test cases).")
     }
 
     private static func createSyntheticImage(at url: URL, format: UTType, width: Int = 32, height: Int = 32) throws {
@@ -793,5 +794,136 @@ public struct Stage9MultiFileMultiLayerTests {
         assert(prefs.radialMenuStyle == .concentric, "selectStyle(.concentric) must update preferences.radialMenuStyle to .concentric")
 
         print("    TC18: Settings Radial Style Preview Choreography & Binding passed.")
+    }
+
+    private static func testTC19_MainLayerPaginationAndRadialSliceParity(tempDir: URL) async throws {
+        // 1. JPEG slice parity (both explicit and UserDefaults fallback)
+        let suiteName = "com.lemonin.tests.stage9.tc19.\(UUID().uuidString)"
+        guard let testDefaults = UserDefaults(suiteName: suiteName) else {
+            fatalError("Failed to create isolated UserDefaults suite")
+        }
+        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc19_pipes_\(UUID().uuidString)")
+        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc19_backups_\(UUID().uuidString)")
+        defer {
+            testDefaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: testPipes)
+            try? FileManager.default.removeItem(at: testBackups)
+        }
+
+        let prefs = AppPreferences(defaults: testDefaults, pipelinesDirectoryURL: testPipes, backupsDirectoryURL: testBackups)
+        let engine = ConversionEngine()
+        let jpegURL = URL(fileURLWithPath: "/tmp/sample.jpeg")
+        let gifURL = URL(fileURLWithPath: "/tmp/sample.gif")
+
+        let fallbackSlices = prefs.enabledSlices(for: SourceCategory.from(url: jpegURL)).filter { target in
+            !target.matches(fileExtension: "jpeg") && engine.canConvert(from: jpegURL, to: target)
+        }
+        assert(fallbackSlices == [.pdf, .webp, .png, .heic, .tiff, .gif], "JPEG fallback slices must include .heic and .gif and show 6 formats, got \(fallbackSlices)")
+
+        prefs.setEnabledSlices(SourceCategory.image.allPossibleTargetFormats, for: .image)
+        let explicitSlices = prefs.enabledSlices(for: .image).filter { target in
+            !target.matches(fileExtension: "jpeg") && engine.canConvert(from: jpegURL, to: target)
+        }
+        assert(explicitSlices == [.pdf, .webp, .png, .heic, .tiff, .gif], "JPEG explicit slices must match fallback 6 formats")
+
+        assert(SourceCategory.from(url: gifURL) == .video, "GIF must map to .video")
+        assert(engine.canConvert(from: gifURL, to: .mp4), "GIF must convert to MP4")
+        assert(!engine.canConvert(from: gifURL, to: .m4a), "GIF must not convert to M4A")
+        assert(!engine.canConvert(from: gifURL, to: .png), "GIF must not convert to PNG under .video")
+
+        // Real image-to-GIF conversions (PNG, JPEG, SVG -> GIF)
+        let pngSource = tempDir.appendingPathComponent("tc19_source.png")
+        let jpgSource = tempDir.appendingPathComponent("tc19_source.jpg")
+        let svgSource = tempDir.appendingPathComponent("tc19_source.svg")
+        try createSyntheticImage(at: pngSource, format: .png, width: 24, height: 18)
+        try createSyntheticImage(at: jpgSource, format: .jpeg, width: 24, height: 18)
+        try "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"18\"><rect width=\"24\" height=\"18\" fill=\"#ffcc00\"/></svg>"
+            .write(to: svgSource, atomically: true, encoding: .utf8)
+
+        for src in [pngSource, jpgSource, svgSource] {
+            assert(engine.canConvert(from: src, to: .gif), "\(src.pathExtension) must be convertible to .gif")
+            let gifOut = try await engine.convert(from: src, to: .gif, destinationFolder: tempDir)
+            assert(gifOut.pathExtension.lowercased() == "gif", "Output extension must be .gif")
+            assert(FileManager.default.fileExists(atPath: gifOut.path), "GIF output must exist")
+            guard let imgSrc = CGImageSourceCreateWithURL(gifOut as CFURL, nil),
+                  CGImageSourceGetType(imgSrc) as String? == UTType.gif.identifier,
+                  CGImageSourceGetCount(imgSrc) >= 1,
+                  let decoded = CGImageSourceCreateImageAtIndex(imgSrc, 0, nil) else {
+                fatalError("Converted GIF from \(src.lastPathComponent) must be a valid decodable GIF")
+            }
+            if src == svgSource {
+                assert(decoded.width >= 24 && decoded.height >= 18, "Decoded SVG->GIF dimensions must be at least 24x18 (got \(decoded.width)x\(decoded.height))")
+            } else {
+                assert(decoded.width == 24 && decoded.height == 18, "Decoded GIF dimensions must match source (got \(decoded.width)x\(decoded.height))")
+            }
+        }
+
+        // 2. Main-layer pagination
+        let eightItems: [LemonSliceItem] = [
+            .format(.pdf), .format(.webp), .format(.jpeg), .format(.png),
+            .format(.heic), .format(.tiff), .format(.m4a), .format(.mp4)
+        ]
+        let singlePage = LemonRadialViewModel.paginatedMainItems(from: eightItems, pageIndex: 0)
+        assert(singlePage.totalPages == 1 && singlePage.items == eightItems, "8 items must fit on 1 page without nav slices")
+
+        let tenItems = eightItems + [.format(.gif), .pipelinesHub(count: 2)]
+        let page1 = LemonRadialViewModel.paginatedMainItems(from: tenItems, pageIndex: 0)
+        assert(page1.totalPages == 2, "10 items must span 2 pages")
+        assert(page1.items.count == 7 && page1.items.last == .nextPage, "Page 1 must have 6 items + Next")
+
+        let page2 = LemonRadialViewModel.paginatedMainItems(from: tenItems, pageIndex: 1)
+        assert(page2.items.count == 5 && page2.items.first == .previousPage, "Page 2 must have Prev + 4 items")
+
+        let thirteenItems = tenItems + [.format(.txt), .format(.md), .format(.pdf)]
+        let midPage = LemonRadialViewModel.paginatedMainItems(from: thirteenItems, pageIndex: 1)
+        assert(midPage.totalPages == 3, "13 items must span 3 pages")
+        assert(midPage.items.first == .previousPage && midPage.items.last == .nextPage && midPage.items.count == 8, "Middle page must have Prev + 6 items + Next")
+
+        // 3. ViewModel page navigation, sub-layer reset, & main-layer dwell lifecycle
+        let vm = await MainActor.run {
+            let viewModel = LemonRadialViewModel(paginationDwellDuration: 0.05)
+            assert(viewModel.mainPageIndex == 0)
+            viewModel.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
+            assert(viewModel.mainPageIndex == 1, "changeMainPage(+1) must advance to page 1")
+            viewModel.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
+            assert(viewModel.mainPageIndex == 1, "changeMainPage out of bounds must clamp")
+            viewModel.activateSubLayer(parentIndex: 1, parentItem: .format(.pdf), options: [.pdfSingle, .pdfMerge])
+            viewModel.changeMainPage(delta: -1, totalItemsCount: tenItems.count)
+            assert(viewModel.mainPageIndex == 0, "changeMainPage(-1) must return to page 0")
+            assert(viewModel.navigationLevel == .main, "changeMainPage must reset navigationLevel to .main")
+            assert(viewModel.hoveredSubIndex == nil, "changeMainPage must clear hoveredSubIndex")
+            viewModel.changeMainPage(delta: 1, totalItemsCount: tenItems.count)
+            viewModel.resetState()
+            assert(viewModel.mainPageIndex == 0, "resetState must reset mainPageIndex to 0")
+            return viewModel
+        }
+
+        // 4. Main-layer pagination dwell arc persistence across repeated cursor updates
+        let geometry = RadialMenuGeometry()
+        let center = CGPoint(x: 190, y: 190)
+        let nextAngles = geometry.sliceAngles(index: 6, totalCount: 7)
+        let nextMidRad = ((nextAngles.startDegrees + nextAngles.endDegrees) / 2.0) * .pi / 180.0
+        let nextPoint1 = CGPoint(x: center.x + CGFloat(75.0 * cos(nextMidRad)), y: center.y + CGFloat(75.0 * sin(nextMidRad)))
+        let nextPoint2 = CGPoint(x: center.x + CGFloat(80.0 * cos(nextMidRad)), y: center.y + CGFloat(80.0 * sin(nextMidRad)))
+
+        await MainActor.run {
+            vm.updateCursor(at: nextPoint1, center: center, geometry: geometry, items: tenItems, sourceURLs: [])
+            assert(vm.hoveredIndex == 6, "Must hover .nextPage at index 6")
+            assert(vm.activeDwell?.target == .mainSlice(index: 6), "Initial hover on .nextPage must start dwell arc")
+
+            // Repeated cursor move on the same pagination slice must NOT wipe activeDwell
+            vm.updateCursor(at: nextPoint2, center: center, geometry: geometry, items: tenItems, sourceURLs: [])
+            assert(vm.activeDwell?.target == .mainSlice(index: 6), "Repeated cursor updates on .nextPage must preserve activeDwell")
+        }
+
+        try await Task.sleep(nanoseconds: 90_000_000)
+
+        await MainActor.run {
+            assert(vm.mainPageIndex == 1, "Main-layer pagination dwell must advance to page 1")
+            assert(vm.activeDwell == nil, "activeDwell must clear after page flip")
+            assert(!vm.paginationDwellArmed, "paginationDwellArmed must disarm after page flip")
+        }
+
+        print("    TC19: Main-Layer Pagination & Radial Slice Parity passed.")
     }
 }

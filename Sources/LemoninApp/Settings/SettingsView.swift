@@ -344,7 +344,7 @@ public final class SettingsViewModel: ObservableObject {
     public func toggleSlice(_ target: TargetFormat, enable: Bool) {
         var current = preferences.enabledSlices(for: selectedCategory)
         if enable {
-            if !current.contains(target) && current.count < 8 {
+            if !current.contains(target) {
                 current.append(target)
             }
         } else {
@@ -910,7 +910,7 @@ public struct SettingsView: View {
                 .labelsHidden()
             }
 
-            Text("Select and reorder up to 8 conversion formats displayed in the radial lemon pie.")
+            Text("Select and reorder conversion formats displayed in the radial lemon pie. Same-format or unsupported targets are hidden automatically.")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
@@ -970,7 +970,7 @@ public struct SettingsView: View {
             .frame(maxHeight: .infinity)
 
             HStack {
-                Text("\(currentSlices.count) / 8 slices enabled")
+                Text("\(currentSlices.count) slices enabled")
                     .font(.caption)
                     .foregroundColor(.secondary)
 

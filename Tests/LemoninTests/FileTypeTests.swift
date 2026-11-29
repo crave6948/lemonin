@@ -29,17 +29,25 @@ struct FileTypeTests {
 
     static func testVideoCategoryDetection() {
         let videoURL = URL(fileURLWithPath: "/path/to/screen_recording.mov")
+        let gifURL = URL(fileURLWithPath: "/path/to/animation.gif")
         assert(SourceCategory.from(url: videoURL) == .video)
+        assert(SourceCategory.from(url: gifURL) == .video, "GIF must be categorized under .video")
     }
 
     static func testDefaultSlices() {
         let imageSlices = SourceCategory.image.defaultTargetFormats
+        assert(imageSlices == SourceCategory.image.allPossibleTargetFormats, "Image default slices must match allPossibleTargetFormats")
         assert(imageSlices.contains(.pdf))
         assert(imageSlices.contains(.webp))
         assert(imageSlices.contains(.jpeg))
+        assert(imageSlices.contains(.heic), "Image default slices must include .heic")
+        assert(imageSlices.contains(.gif), "Image default slices must include .gif")
+        assert(!imageSlices.contains(.mp4), "Image slices must not include .mp4")
         
         let videoSlices = SourceCategory.video.defaultTargetFormats
         assert(videoSlices.contains(.m4a))
+        assert(videoSlices.contains(.mp4))
+        assert(videoSlices.contains(.gif))
     }
 
     static func testExtensionMatching() {
