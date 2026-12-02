@@ -813,7 +813,7 @@ public struct CommandStepBuilderSheet: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 540, height: viewModel.outputMode == .stdoutText ? 620 : 500)
+        .frame(width: 540, height: 520)
     }
 
     private var outputModeSection: some View {

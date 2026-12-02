@@ -1070,22 +1070,10 @@ public struct SettingsView: View {
                                 .cornerRadius(8)
 
                             VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(pipeline.name)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-
-                                    ForEach(pipeline.supportedSources, id: \.self) { src in
-                                        Text(src.displayName)
-                                            .font(.system(size: 10, weight: .medium))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.secondary.opacity(0.12))
-                                            .foregroundColor(.secondary)
-                                            .cornerRadius(4)
-                                    }
-                                }
+                                Text(pipeline.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
 
                                 if !pipeline.description.isEmpty {
                                     Text(pipeline.description)
