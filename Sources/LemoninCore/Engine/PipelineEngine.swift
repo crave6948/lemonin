@@ -1484,10 +1484,28 @@ public func resolvePathPlaceholders(
     return replacePlaceholdersSinglePass(in: template, replacements: replacements)
 }
 
-public func makeEnvironmentWithInjectedPath() -> [String: String] {
-    var env = ProcessInfo.processInfo.environment
+public func makeEnvironmentWithInjectedPath(
+    baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
+) -> [String: String] {
+    var env = baseEnvironment
     for key in ["LEMONIN_INPUT", "LEMONIN_OUTPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_DIR", "LEMONIN_TEXT"] {
         env.removeValue(forKey: key)
+    }
+
+    let isMissingOrCLocale: (String?) -> Bool = { value in
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return true
+        }
+        let upper = trimmed.uppercased()
+        return upper == "C" || upper == "POSIX"
+    }
+
+    if isMissingOrCLocale(env["LANG"]) {
+        env["LANG"] = "en_US.UTF-8"
+    }
+    if isMissingOrCLocale(env["LC_CTYPE"]) {
+        env["LC_CTYPE"] = "UTF-8"
     }
     let homeDir = FileManager.default.homeDirectoryForCurrentUser.path
     let cargoBin = "\(homeDir)/.cargo/bin"
