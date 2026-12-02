@@ -826,9 +826,14 @@ public struct CommandStepBuilderSheet: View {
                     let isSelected = viewModel.outputMode == mode
                     Button(action: { viewModel.outputMode = mode }) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(mode.displayName)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(.primary)
+                            HStack(spacing: 5) {
+                                Image(systemName: mode.systemImageName)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(isSelected ? .accentColor : .secondary)
+                                Text(mode.displayName)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.primary)
+                            }
                             Text(mode.subtitle)
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
@@ -865,9 +870,14 @@ public struct CommandStepBuilderSheet: View {
                     let isSelected = viewModel.stdoutBehavior == behavior
                     Button(action: { viewModel.stdoutBehavior = behavior }) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(behavior.displayName)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.primary)
+                            HStack(spacing: 5) {
+                                Image(systemName: behavior.systemImageName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(isSelected ? .accentColor : .secondary)
+                                Text(behavior.displayName)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(.primary)
+                            }
                             Text(behavior.subtitle)
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)

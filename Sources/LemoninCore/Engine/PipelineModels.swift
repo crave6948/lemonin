@@ -46,6 +46,14 @@ public enum CommandOutputMode: String, Codable, Sendable, Equatable, CaseIterabl
         case .none: return "Side-effect only (e.g. upload, webhook); keeps previous input."
         }
     }
+
+    public var systemImageName: String {
+        switch self {
+        case .file: return "doc.text"
+        case .stdoutText: return "text.bubble"
+        case .none: return "bell.slash"
+        }
+    }
 }
 
 public enum StdoutOutputBehavior: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
@@ -71,6 +79,15 @@ public enum StdoutOutputBehavior: String, Codable, Sendable, Equatable, CaseIter
         case .readAsFilePath: return "Treat printed output as a file path and pass that file forward."
         case .saveToFile: return "Write printed output into a new file for the next step."
         case .copyAndKeepOriginal: return "Copy printed text to clipboard; keep original file for next step."
+        }
+    }
+
+    public var systemImageName: String {
+        switch self {
+        case .passAsText: return "doc.plaintext"
+        case .readAsFilePath: return "mappin.and.ellipse"
+        case .saveToFile: return "square.and.arrow.down"
+        case .copyAndKeepOriginal: return "doc.on.clipboard"
         }
     }
 
