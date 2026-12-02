@@ -21,10 +21,58 @@ struct TextConversionTests {
         try await testTextStagingPermissionsAndCleanup()
         try await testTextConverterFormatsAndEdgeCases(tempDir: tempDir)
         try await testPipelineEngineTextSecurityAndModes(tempDir: tempDir)
+        try await testPipelineStdoutFilePathAndSaveToFile(tempDir: tempDir)
         try await testClipboardConverterTextAndPipelines(tempDir: tempDir)
         testPipelineBuilderHelperTextAndModes()
 
         print("  ✔ TextConversionTests passed.")
+    }
+
+    private static func testPipelineStdoutFilePathAndSaveToFile(tempDir: URL) async throws {
+        let engine = PipelineEngine()
+        let inputURL = tempDir.appendingPathComponent("sample.txt")
+        try "hello".write(to: inputURL, atomically: true, encoding: .utf8)
+
+        let reportedURL = tempDir.appendingPathComponent("reported.txt")
+        try "from-reported-file".write(to: reportedURL, atomically: true, encoding: .utf8)
+
+        let filePathPipeline = ConversionPipeline(
+            id: "test-stdout-filepath",
+            name: "Stdout FilePath",
+            icon: "terminal",
+            supportedSources: [.text],
+            steps: [
+                .runCommand(config: CommandStepConfig(
+                    command: "printf '%s\\n' '\(reportedURL.path)'",
+                    outputMode: .stdoutText,
+                    stdoutBehavior: .readAsFilePath
+                ))
+            ]
+        )
+
+        let pathResult = try await engine.execute(pipeline: filePathPipeline, sourceURL: inputURL, destinationFolder: tempDir)
+        assert(pathResult.finalURL.standardizedFileURL == reportedURL.standardizedFileURL,
+               "Expected readAsFilePath to pass reported file forward")
+
+        let saveFilePipeline = ConversionPipeline(
+            id: "test-stdout-savefile",
+            name: "Stdout SaveFile",
+            icon: "terminal",
+            supportedSources: [.text],
+            steps: [
+                .runCommand(config: CommandStepConfig(
+                    command: "printf '{\"ok\":true}'",
+                    outputMode: .stdoutText,
+                    stdoutBehavior: .saveToFile,
+                    stdoutFileExtension: ".json"
+                ))
+            ]
+        )
+
+        let saveResult = try await engine.execute(pipeline: saveFilePipeline, sourceURL: inputURL, destinationFolder: tempDir)
+        assert(saveResult.finalURL.pathExtension == "json", "Expected saved stdout file to have .json extension")
+        let savedContents = try String(contentsOf: saveResult.finalURL, encoding: .utf8)
+        assert(savedContents == "{\"ok\":true}", "Expected saved stdout contents to match")
     }
 
     private static func testFileTypeAndPreferencesTextCategory() {

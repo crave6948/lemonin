@@ -10,6 +10,7 @@ struct PipelineBuilderHelperTests {
         testGenerateResultSummary()
         testCommandValidation()
         testMakeSimpleCommandConfig()
+        try testStdoutBehaviorCodableAndSanitization()
         print("  ✔ PipelineBuilderHelperTests passed.")
     }
 
@@ -210,5 +211,40 @@ struct PipelineBuilderHelperTests {
         )
         assert(cfg3.expectedOutputPath == nil)
         assert(cfg3.isDirectOutput == false)
+    }
+
+    static func testStdoutBehaviorCodableAndSanitization() throws {
+        assert(StdoutOutputBehavior.sanitizedExtension(nil) == "txt")
+        assert(StdoutOutputBehavior.sanitizedExtension("") == "txt")
+        assert(StdoutOutputBehavior.sanitizedExtension(".json") == "json")
+        assert(StdoutOutputBehavior.sanitizedExtension("..md") == "md")
+        assert(StdoutOutputBehavior.sanitizedExtension("../evil") == "txt")
+
+        let stepSave = PipelineStep.runCommand(config: CommandStepConfig(
+            command: "jq . {input}",
+            outputMode: .stdoutText,
+            stdoutBehavior: .saveToFile,
+            stdoutFileExtension: ".json"
+        ))
+        let encoded = try JSONEncoder().encode(stepSave)
+        let decoded = try JSONDecoder().decode(PipelineStep.self, from: encoded)
+        if case .runCommand(let cfg) = decoded.kind {
+            assert(cfg.outputMode == .stdoutText)
+            assert(cfg.stdoutBehavior == .saveToFile)
+            assert(cfg.stdoutFileExtension == ".json")
+        } else {
+            assertionFailure("Expected runCommand step")
+        }
+
+        // Backward compatibility: legacy JSON without stdoutBehavior decodes as .passAsText
+        let legacyJSON = #"{"type":"runCommand","command":"echo hi","isDirectOutput":false,"outputMode":"stdout"}"#
+        let legacyDecoded = try JSONDecoder().decode(PipelineStep.self, from: Data(legacyJSON.utf8))
+        if case .runCommand(let cfg) = legacyDecoded.kind {
+            assert(cfg.outputMode == .stdoutText)
+            assert(cfg.stdoutBehavior == .passAsText)
+            assert(cfg.stdoutFileExtension == nil)
+        } else {
+            assertionFailure("Expected legacy runCommand step")
+        }
     }
 }

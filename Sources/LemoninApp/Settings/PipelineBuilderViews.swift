@@ -10,10 +10,17 @@ public final class PipelineBuilderViewModel: ObservableObject {
     @Published public var selectedCategories: Set<SourceCategory>
     @Published public var steps: [PipelineStep]
     @Published public var shellInterpreter: String
-    @Published public var isAdvancedMode: Bool
+    @Published public var isAdvancedMode: Bool = true
     @Published public var showingAddCommandSheet: Bool = false
     @Published public var showingSimpleCommandSheet: Bool = false
     @Published public var editingStepIndex: Int? = nil
+    @Published public var showingIconPopover: Bool = false
+    @Published public var activeTray: AddTrayKind? = nil
+
+    public enum AddTrayKind: Equatable, Sendable {
+        case convert
+        case action
+    }
 
     public let editingPipeline: ConversionPipeline?
     public var isEditing: Bool { editingPipeline != nil }
@@ -43,7 +50,6 @@ public final class PipelineBuilderViewModel: ObservableObject {
             self.selectedCategories = Set(pipeline.supportedSources)
             self.steps = pipeline.steps
             self.shellInterpreter = pipeline.shellInterpreter
-            self.isAdvancedMode = PipelineBuilderHelper.isAdvancedPipeline(pipeline)
         } else {
             self.name = ""
             self.icon = "arrow.triangle.branch"
@@ -51,12 +57,11 @@ public final class PipelineBuilderViewModel: ObservableObject {
             self.selectedCategories = [.image]
             self.steps = []
             self.shellInterpreter = "/bin/zsh"
-            self.isAdvancedMode = false
         }
     }
 
     public func moveStep(from: Int, to: Int) {
-        guard to >= 0 && to < steps.count else { return }
+        guard from >= 0 && from < steps.count && to >= 0 && to < steps.count else { return }
         steps.swapAt(from, to)
     }
 
@@ -67,6 +72,11 @@ public final class PipelineBuilderViewModel: ObservableObject {
 
     public func addStep(_ step: PipelineStep) {
         steps.append(step)
+    }
+
+    public func updateStep(at index: Int, with step: PipelineStep) {
+        guard index >= 0 && index < steps.count else { return }
+        steps[index] = step
     }
 
     public func toggleCategory(_ category: SourceCategory) {
@@ -83,13 +93,7 @@ public final class PipelineBuilderViewModel: ObservableObject {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedShell = shellInterpreter.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let finalSteps: [PipelineStep]
-        if !isAdvancedMode {
-            finalSteps = PipelineBuilderHelper.normalizeSimpleModeSteps(steps)
-        } else {
-            finalSteps = steps
-        }
+        let resolvedShell = trimmedShell.isEmpty ? "/bin/zsh" : trimmedShell
 
         if let existing = editingPipeline {
             let updated = ConversionPipeline(
@@ -98,9 +102,9 @@ public final class PipelineBuilderViewModel: ObservableObject {
                 icon: icon,
                 description: trimmedDesc,
                 supportedSources: Array(selectedCategories),
-                steps: finalSteps,
+                steps: steps,
                 isEnabled: existing.isEnabled,
-                shellInterpreter: isAdvancedMode ? (trimmedShell.isEmpty ? "/bin/zsh" : trimmedShell) : "/bin/zsh"
+                shellInterpreter: resolvedShell
             )
             preferences.updatePipeline(updated)
         } else {
@@ -112,9 +116,9 @@ public final class PipelineBuilderViewModel: ObservableObject {
                 icon: icon,
                 description: trimmedDesc,
                 supportedSources: Array(selectedCategories),
-                steps: finalSteps,
+                steps: steps,
                 isEnabled: true,
-                shellInterpreter: isAdvancedMode ? (trimmedShell.isEmpty ? "/bin/zsh" : trimmedShell) : "/bin/zsh"
+                shellInterpreter: resolvedShell
             )
             preferences.addPipeline(created)
         }
@@ -138,916 +142,659 @@ public struct PipelineBuilderSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(viewModel.isEditing ? "Edit Pipeline" : "New Pipeline")
-                        .font(.title3.weight(.bold))
-                    Text(viewModel.isAdvancedMode ? "Power mode with fine-grained execution controls" : "Intuitive visual flow with automatic optimization")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                Spacer()
-
-                HStack(spacing: 12) {
-                    Toggle("Advanced", isOn: $viewModel.isAdvancedMode)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-
-                    Button("Cancel") {
-                        dismiss()
-                    }
-                    .keyboardShortcut(.cancelAction)
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
-
+            headerBar
             Divider()
-
             ScrollView {
-                if viewModel.isAdvancedMode {
-                    AdvancedPipelineBuilderView(viewModel: viewModel)
-                } else {
-                    SimplePipelineBuilderView(viewModel: viewModel)
+                VStack(alignment: .leading, spacing: 18) {
+                    identitySection
+                    shellSection
+                    triggerSourcesSection
+                    stepsFlowSection
                 }
+                .padding(22)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
             Divider()
-
-            HStack {
-                Spacer()
-                Button(viewModel.isEditing ? "Update Pipeline" : "Save Pipeline") {
-                    viewModel.savePipeline(preferences: preferences)
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(viewModel.name.trimmingCharacters(in: .whitespaces).isEmpty || viewModel.steps.isEmpty)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 12)
+            footerBar
         }
-        .frame(width: 560, height: 560)
-        .sheet(isPresented: $viewModel.showingSimpleCommandSheet) {
-            SimpleCommandStepSheet { config in
-                viewModel.addStep(.runCommand(config: config))
-            }
-        }
+        .frame(width: 600, height: 610)
         .sheet(isPresented: $viewModel.showingAddCommandSheet) {
-            CommandStepBuilderSheet { config in
-                viewModel.addStep(.runCommand(config: config))
+            let editingConfig: CommandStepConfig? = {
+                guard let idx = viewModel.editingStepIndex,
+                      idx >= 0 && idx < viewModel.steps.count,
+                      case .runCommand(let config) = viewModel.steps[idx].kind else {
+                    return nil
+                }
+                return config
+            }()
+            CommandStepBuilderSheet(existingConfig: editingConfig) { config in
+                if let idx = viewModel.editingStepIndex {
+                    viewModel.updateStep(at: idx, with: .runCommand(config: config))
+                } else {
+                    viewModel.addStep(.runCommand(config: config))
+                }
+                viewModel.editingStepIndex = nil
             }
         }
     }
-}
 
-@MainActor
-public struct SimplePipelineBuilderView: View {
-    @ObservedObject public var viewModel: PipelineBuilderViewModel
-
-    public init(viewModel: PipelineBuilderViewModel) {
-        self.viewModel = viewModel
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("When dragging files or text:", systemImage: "hand.draw")
-                    .font(.subheadline.weight(.semibold))
-
-                HStack(spacing: 8) {
-                    ForEach(SourceCategory.allCases.filter { $0 != .unknown }, id: \.self) { category in
-                        let isSelected = viewModel.selectedCategories.contains(category)
-                        Button(action: {
-                            viewModel.toggleCategory(category)
-                        }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundColor(isSelected ? .accentColor : .secondary)
-                                Text(category.displayName)
-                                    .fontWeight(isSelected ? .medium : .regular)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(isSelected ? Color.accentColor.opacity(0.12) : Color(NSColor.controlBackgroundColor))
-                            .cornerRadius(6)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                HStack(spacing: 10) {
-                    Menu {
-                        ForEach(PipelineBuilderViewModel.availableIcons, id: \.self) { iconName in
-                            Button(action: { viewModel.icon = iconName }) {
-                                Label(iconName, systemImage: iconName)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: viewModel.icon)
-                            .font(.system(size: 18))
-                            .frame(width: 34, height: 34)
-                            .background(Color(NSColor.controlBackgroundColor))
-                            .cornerRadius(6)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 40)
-
-                    TextField("Pipeline Name (e.g. Convert to WebP & Copy)", text: $viewModel.name)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                TextField("Optional Description", text: $viewModel.description)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Pipeline Steps", systemImage: "arrow.triangle.branch")
-                    .font(.subheadline.weight(.semibold))
-
-                if viewModel.steps.isEmpty {
-                    Text("No steps added yet. Choose a format or action below to start building.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.vertical, 4)
-                } else {
-                    VStack(spacing: 8) {
-                        ForEach(Array(viewModel.steps.enumerated()), id: \.element.id) { index, step in
-                            if index > 0 {
-                                Image(systemName: "arrow.down")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.secondary)
-                            }
-
-                            HStack(spacing: 10) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.accentColor.opacity(0.15))
-                                        .frame(width: 22, height: 22)
-                                    Text("\(index + 1)")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(.accentColor)
-                                }
-
-                                Image(systemName: step.systemImageName)
-                                    .foregroundColor(.accentColor)
-                                    .frame(width: 20)
-
-                                Text(step.displayName)
-                                    .font(.system(size: 13, weight: .medium))
-
-                                Spacer()
-
-                                Button(action: { viewModel.moveStep(from: index, to: index - 1) }) {
-                                    Image(systemName: "chevron.up")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(index == 0)
-
-                                Button(action: { viewModel.moveStep(from: index, to: index + 1) }) {
-                                    Image(systemName: "chevron.down")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(index == viewModel.steps.count - 1)
-
-                                Button(action: { viewModel.removeStep(at: index) }) {
-                                    Image(systemName: "trash")
-                                        .foregroundColor(.secondary)
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color(NSColor.controlBackgroundColor))
-                            .cornerRadius(8)
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.15), lineWidth: 1))
-                        }
-                    }
-                }
-
-                let nextOptions = PipelineBuilderHelper.compatibleNextSteps(
-                    for: viewModel.steps,
-                    sourceCategories: Array(viewModel.selectedCategories)
-                )
-                let hasNextOptions = !nextOptions.allowedFormats.isEmpty
-                    || !nextOptions.allowedActions.isEmpty
-                    || nextOptions.canAddCommand
-
-                if viewModel.steps.isEmpty || hasNextOptions {
-                    if !viewModel.steps.isEmpty {
-                        HStack {
-                            Spacer()
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                        }
-                    }
-
-                    HStack {
-                        Menu {
-                            if !nextOptions.allowedFormats.isEmpty {
-                                Section("Convert To Format") {
-                                    ForEach(nextOptions.allowedFormats) { fmt in
-                                        Button {
-                                            viewModel.addStep(.convert(target: fmt, saveOutput: true))
-                                        } label: {
-                                            Label(fmt.displayName, systemImage: fmt.systemImageName)
-                                        }
-                                    }
-                                }
-                            }
-
-                            if !nextOptions.allowedActions.isEmpty {
-                                Section("Actions") {
-                                    ForEach(nextOptions.allowedActions) { action in
-                                        Button {
-                                            viewModel.addStep(.action(action))
-                                        } label: {
-                                            Label(action.displayName, systemImage: action.systemImageName)
-                                        }
-                                    }
-                                }
-                            }
-
-                            if nextOptions.canAddCommand {
-                                Section("Custom Command") {
-                                    Button {
-                                        viewModel.showingSimpleCommandSheet = true
-                                    } label: {
-                                        Label("Run Custom Command...", systemImage: "terminal")
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "plus.circle.fill")
-                                Text(viewModel.steps.isEmpty ? "Add First Step..." : "Then what next?...")
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(Color.accentColor.opacity(0.1))
-                            .foregroundColor(.accentColor)
-                            .cornerRadius(8)
-                        }
-                        .menuStyle(.borderlessButton)
-
-                        Spacer()
-                    }
-                }
-            }
-
-            Divider()
-
-            let summary = PipelineBuilderHelper.generateResultSummary(
-                for: viewModel.steps,
-                sourceCategories: Array(viewModel.selectedCategories)
-            )
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.green)
-                    Text("Result Summary")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.green)
-                }
-
-                Text(summary)
+    private var headerBar: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(viewModel.isEditing ? "Edit Pipeline" : "New Pipeline")
+                    .font(.title3.weight(.bold))
+                Text("Configure triggers, sequential steps, and shell execution")
                     .font(.caption)
-                    .foregroundColor(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundColor(.secondary)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.green.opacity(0.1))
-            .cornerRadius(8)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.3), lineWidth: 1))
+
+            Spacer()
+
+            Button("Cancel") {
+                dismiss()
+            }
+            .keyboardShortcut(.cancelAction)
         }
-        .padding(24)
-    }
-}
-
-@MainActor
-public struct AdvancedPipelineBuilderView: View {
-    @ObservedObject public var viewModel: PipelineBuilderViewModel
-
-    public init(viewModel: PipelineBuilderViewModel) {
-        self.viewModel = viewModel
+        .padding(.horizontal, 22)
+        .padding(.vertical, 14)
     }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Pipeline Details").font(.subheadline).fontWeight(.semibold)
+    private var identitySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Pipeline Identity")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("Appears on the radial pie")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
 
-                HStack(spacing: 12) {
-                    Menu {
+            HStack(spacing: 10) {
+                Button(action: { viewModel.showingIconPopover.toggle() }) {
+                    Image(systemName: viewModel.icon)
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .foregroundColor(.accentColor)
+                        .background(Color(NSColor.controlBackgroundColor))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.primary.opacity(0.15), lineWidth: 1)
+                        )
+                        .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+                .help("Choose pipeline icon")
+                .popover(isPresented: $viewModel.showingIconPopover) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(36), spacing: 6), count: 5), spacing: 6) {
                         ForEach(PipelineBuilderViewModel.availableIcons, id: \.self) { iconName in
-                            Button(action: { viewModel.icon = iconName }) {
-                                Label(iconName, systemImage: iconName)
+                            Button(action: {
+                                viewModel.icon = iconName
+                                viewModel.showingIconPopover = false
+                            }) {
+                                Image(systemName: iconName)
+                                    .font(.system(size: 15))
+                                    .frame(width: 34, height: 34)
+                                    .background(viewModel.icon == iconName ? Color.accentColor.opacity(0.18) : Color(NSColor.controlBackgroundColor))
+                                    .foregroundColor(viewModel.icon == iconName ? .accentColor : .primary)
+                                    .cornerRadius(7)
                             }
+                            .buttonStyle(.plain)
                         }
-                    } label: {
-                        Image(systemName: viewModel.icon)
-                            .font(.system(size: 20))
-                            .frame(width: 36, height: 36)
-                            .background(Color(NSColor.controlBackgroundColor))
-                            .cornerRadius(6)
                     }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 44)
-
-                    TextField("Pipeline Name (e.g. WebP to Optimized JPEG)", text: $viewModel.name)
-                        .textFieldStyle(.roundedBorder)
+                    .padding(10)
                 }
 
-                TextField("Optional Description", text: $viewModel.description)
+                TextField("Pipeline Name (e.g. Convert to WebP & Copy)", text: $viewModel.name)
                     .textFieldStyle(.roundedBorder)
-
-                HStack(spacing: 8) {
-                    Text("Shell Interpreter:")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    TextField("/bin/zsh", text: $viewModel.shellInterpreter)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                }
             }
 
-            Divider()
+            TextField("Optional description", text: $viewModel.description)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Applicable Sources").font(.subheadline).fontWeight(.semibold)
-                HStack(spacing: 12) {
-                    ForEach(SourceCategory.allCases.filter { $0 != .unknown }, id: \.self) { category in
-                        let isSelected = viewModel.selectedCategories.contains(category)
-                        Button(action: {
-                            viewModel.toggleCategory(category)
-                        }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundColor(isSelected ? .accentColor : .secondary)
-                                Text(category.displayName)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(isSelected ? Color.accentColor.opacity(0.12) : Color(NSColor.controlBackgroundColor))
-                            .cornerRadius(6)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+    private var shellSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Shell Interpreter")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("Used for Run Command steps")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
-            Divider()
+            TextField("/bin/zsh", text: $viewModel.shellInterpreter)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Sequential Steps (\(viewModel.steps.count))").font(.subheadline).fontWeight(.semibold)
-                    Spacer()
-                }
+    private var triggerSourcesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("When Shift-dragging…")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("Select 1 or more input types")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
 
-                if viewModel.steps.isEmpty {
-                    Text("No steps added yet. Add a conversion, action, or command step below.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.vertical, 8)
-                } else {
-                    VStack(spacing: 6) {
-                        ForEach(Array(viewModel.steps.enumerated()), id: \.element.id) { index, step in
-                            HStack(spacing: 8) {
-                                Text("\(index + 1).")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 18)
-
-                                Image(systemName: step.systemImageName)
-                                    .foregroundColor(.accentColor)
-                                    .frame(width: 20)
-
-                                Text(step.displayName)
-                                    .font(.system(size: 13, weight: .medium))
-
-                                if case .convert(let target, let saveOutput) = step.kind {
-                                    Button(action: {
-                                        viewModel.steps[index] = .convert(target: target, saveOutput: !saveOutput, id: step.id)
-                                    }) {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: saveOutput ? "externaldrive.badge.checkmark" : "clock.arrow.circlepath")
-                                            Text(saveOutput ? "Save to disk" : "Temp only")
-                                        }
-                                        .font(.system(size: 11))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(saveOutput ? Color.green.opacity(0.15) : Color.orange.opacity(0.15))
-                                        .foregroundColor(saveOutput ? .green : .orange)
-                                        .cornerRadius(4)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                if case .runCommand(let config) = step.kind {
-                                    CommandOutputBadge(config: config)
-                                }
-
-                                Spacer()
-
-                                Button(action: { viewModel.moveStep(from: index, to: index - 1) }) {
-                                    Image(systemName: "chevron.up")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(index == 0)
-
-                                Button(action: { viewModel.moveStep(from: index, to: index + 1) }) {
-                                    Image(systemName: "chevron.down")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(index == viewModel.steps.count - 1)
-
-                                Button(action: { viewModel.removeStep(at: index) }) {
-                                    Image(systemName: "trash").foregroundColor(.secondary)
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                            .padding(8)
-                            .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
-                            .cornerRadius(6)
+            HStack(spacing: 8) {
+                ForEach(SourceCategory.allCases.filter { $0 != .unknown }, id: \.self) { category in
+                    let isSelected = viewModel.selectedCategories.contains(category)
+                    Button(action: {
+                        viewModel.toggleCategory(category)
+                    }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: iconName(for: category))
+                                .font(.system(size: 12))
+                            Text(category.displayName)
+                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(isSelected ? Color.accentColor.opacity(0.14) : Color(NSColor.controlBackgroundColor))
+                        .foregroundColor(isSelected ? .accentColor : .secondary)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.14), lineWidth: 1)
+                        )
+                        .cornerRadius(8)
                     }
+                    .buttonStyle(.plain)
                 }
-
-                HStack(spacing: 10) {
-                    Menu {
-                        ForEach(TargetFormat.allCases) { fmt in
-                            Menu(fmt.displayName) {
-                                Button("Save to disk (\(fmt.fileExtension))") {
-                                    viewModel.addStep(.convert(target: fmt, saveOutput: true))
-                                }
-                                Button("Temporary intermediate only") {
-                                    viewModel.addStep(.convert(target: fmt, saveOutput: false))
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Add Conversion Step", systemImage: "plus.circle")
-                    }
-
-                    Menu {
-                        ForEach(PipelineAction.allCases) { action in
-                            Button(action.displayName) {
-                                viewModel.addStep(.action(action))
-                            }
-                        }
-                    } label: {
-                        Label("Add Action Step", systemImage: "plus.circle")
-                    }
-
-                    Button(action: { viewModel.showingAddCommandSheet = true }) {
-                        Label("Add Command Step", systemImage: "terminal")
-                    }
-                }
-                .padding(.top, 4)
             }
         }
-        .padding(24)
+    }
+
+    private var stepsFlowSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Steps Flow (\(viewModel.steps.count))")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("Runs top to bottom; each step passes output to the next")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            if viewModel.steps.isEmpty {
+                VStack(spacing: 4) {
+                    Text("No steps yet")
+                        .font(.callout.weight(.medium))
+                    Text("Choose Convert Format, System Action, or Run Command below.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 18)
+                .background(Color(NSColor.controlBackgroundColor).opacity(0.5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+                        .foregroundColor(.secondary.opacity(0.4))
+                )
+                .cornerRadius(10)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(viewModel.steps.enumerated()), id: \.element.id) { idx, step in
+                        if idx > 0 {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.secondary)
+                                .padding(.vertical, 4)
+                        }
+                        stepCard(step: step, index: idx)
+                    }
+                }
+            }
+
+            addStepBar
+
+            if viewModel.activeTray == .convert {
+                inlineConvertTray
+            } else if viewModel.activeTray == .action {
+                inlineActionTray
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stepCard(step: PipelineStep, index: Int) -> some View {
+        HStack(spacing: 10) {
+            Text("\(index + 1)")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(.secondary)
+                .frame(width: 22, height: 22)
+                .background(Color.secondary.opacity(0.14))
+                .clipShape(Circle())
+
+            switch step.kind {
+            case .convert(let target, let saveOutput):
+                stepTypeBadge("Convert", color: .blue)
+
+                Picker("", selection: Binding(
+                    get: { target },
+                    set: { newTarget in
+                        viewModel.updateStep(at: index, with: .convert(target: newTarget, saveOutput: saveOutput, id: step.id))
+                    }
+                )) {
+                    ForEach(TargetFormat.allCases, id: \.self) { fmt in
+                        Text(fmt.displayName).tag(fmt)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 110)
+
+                Toggle("Save output", isOn: Binding(
+                    get: { saveOutput },
+                    set: { newSave in
+                        viewModel.updateStep(at: index, with: .convert(target: target, saveOutput: newSave, id: step.id))
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.caption)
+
+            case .action(let action):
+                stepTypeBadge("Action", color: .green)
+
+                Picker("", selection: Binding(
+                    get: { action },
+                    set: { newAction in
+                        viewModel.updateStep(at: index, with: .action(newAction, id: step.id))
+                    }
+                )) {
+                    ForEach(PipelineAction.allCases) { act in
+                        Text(act.displayName).tag(act)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 200)
+
+            case .runCommand(let config):
+                stepTypeBadge("Command", color: .orange)
+
+                Text(config.command)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.1))
+                    .cornerRadius(5)
+
+                CommandOutputBadge(config: config)
+
+                Button("Edit") {
+                    viewModel.editingStepIndex = index
+                    viewModel.showingAddCommandSheet = true
+                }
+                .buttonStyle(.borderless)
+                .font(.caption.weight(.semibold))
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 2) {
+                Button(action: { viewModel.moveStep(from: index, to: index - 1) }) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                .disabled(index == 0)
+                .help("Move up")
+
+                Button(action: { viewModel.moveStep(from: index, to: index + 1) }) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                .disabled(index == viewModel.steps.count - 1)
+                .help("Move down")
+
+                Button(action: { viewModel.removeStep(at: index) }) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Remove step")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color(NSColor.controlBackgroundColor))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.primary.opacity(0.09), lineWidth: 1)
+        )
+        .cornerRadius(10)
+    }
+
+    private func stepTypeBadge(_ title: String, color: Color) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.14))
+            .foregroundColor(color)
+            .cornerRadius(6)
+    }
+
+    private var addStepBar: some View {
+        HStack(spacing: 8) {
+            addStepOptionButton(
+                title: "Convert Format",
+                subtitle: "WebP, PNG, MP4, PDF…",
+                systemImage: "arrow.triangle.2.circlepath",
+                isActive: viewModel.activeTray == .convert
+            ) {
+                viewModel.activeTray = (viewModel.activeTray == .convert) ? nil : .convert
+            }
+
+            addStepOptionButton(
+                title: "System Action",
+                subtitle: "Copy, Reveal, Open App",
+                systemImage: "bolt.fill",
+                isActive: viewModel.activeTray == .action
+            ) {
+                viewModel.activeTray = (viewModel.activeTray == .action) ? nil : .action
+            }
+
+            addStepOptionButton(
+                title: "Run Command",
+                subtitle: "Custom CLI / ffmpeg",
+                systemImage: "terminal",
+                isActive: false
+            ) {
+                viewModel.activeTray = nil
+                viewModel.editingStepIndex = nil
+                viewModel.showingAddCommandSheet = true
+            }
+        }
+    }
+
+    private func addStepOptionButton(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(title, systemImage: systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.primary)
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(isActive ? Color.accentColor.opacity(0.12) : Color(NSColor.controlBackgroundColor))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9)
+                    .stroke(isActive ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: 1)
+            )
+            .cornerRadius(9)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var inlineConvertTray: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Choose target format")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button(action: { viewModel.activeTray = nil }) {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+            }
+
+            FlowLayout(spacing: 6) {
+                ForEach(TargetFormat.allCases, id: \.self) { fmt in
+                    Button(fmt.displayName) {
+                        viewModel.addStep(.convert(target: fmt, saveOutput: false))
+                        viewModel.activeTray = nil
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(11)
+        .background(Color(NSColor.controlBackgroundColor))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(Color.accentColor, lineWidth: 1)
+        )
+        .cornerRadius(9)
+    }
+
+    private var inlineActionTray: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Choose system action")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button(action: { viewModel.activeTray = nil }) {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+            }
+
+            FlowLayout(spacing: 6) {
+                ForEach(PipelineAction.allCases) { act in
+                    Button {
+                        viewModel.addStep(.action(act))
+                        viewModel.activeTray = nil
+                    } label: {
+                        Label(act.displayName, systemImage: act.systemImageName)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(11)
+        .background(Color(NSColor.controlBackgroundColor))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(Color.accentColor, lineWidth: 1)
+        )
+        .cornerRadius(9)
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            Text(liveFlowPreviewText)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer()
+
+            Button(viewModel.isEditing ? "Update Pipeline" : "Save Pipeline") {
+                viewModel.savePipeline(preferences: preferences)
+                dismiss()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(viewModel.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.steps.isEmpty)
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
+    }
+
+    private var liveFlowPreviewText: String {
+        guard !viewModel.steps.isEmpty else {
+            return "Add a step to preview flow"
+        }
+        let sources = viewModel.selectedCategories.map(\.displayName).sorted().joined(separator: "/")
+        let stepNames = viewModel.steps.map { step -> String in
+            switch step.kind {
+            case .convert(let target, _):
+                return target.displayName
+            case .action(let action):
+                return action.displayName
+            case .runCommand(let config):
+                return config.command.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .split(whereSeparator: \.isWhitespace)
+                    .first
+                    .map(String.init) ?? "cmd"
+            }
+        }
+        return "Flow: " + ([sources] + stepNames).joined(separator: " → ")
+    }
+
+    private func iconName(for category: SourceCategory) -> String {
+        switch category {
+        case .image: return "photo"
+        case .pdf: return "doc.richtext"
+        case .video: return "film"
+        case .text: return "doc.plaintext"
+        case .unknown: return "questionmark.circle"
+        }
     }
 }
 
 private struct CommandOutputBadge: View {
     let config: CommandStepConfig
 
-    private var badgeText: String {
-        switch config.outputMode {
-        case .file: return config.isDirectOutput ? "Direct" : "Temp"
-        case .stdoutText: return "Stdout"
-        case .none: return "No Output"
-        }
-    }
-
-    private var badgeColor: Color {
-        switch config.outputMode {
-        case .file: return config.isDirectOutput ? .blue : .purple
-        case .stdoutText: return .teal
-        case .none: return .secondary
-        }
-    }
-
     var body: some View {
-        Text(badgeText)
-            .font(.system(size: 11))
+        Text(labelText)
+            .font(.system(size: 10.5, weight: .medium))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(badgeColor.opacity(0.15))
-            .foregroundColor(badgeColor)
+            .background(Color.secondary.opacity(0.14))
+            .foregroundColor(.secondary)
             .cornerRadius(4)
     }
-}
 
-@MainActor
-public final class SimpleCommandStepViewModel: ObservableObject {
-    @Published public var command: String = ""
-    @Published public var selectedExtension: String = "mp4"
-    @Published public var outputMode: CommandOutputMode = .file
-    public let availableExtensions: [String] = ["mp4", "gif", "webp", "png", "jpg", "pdf", "txt", "md"]
-
-    public init() {}
-}
-
-@MainActor
-public struct SimpleCommandStepSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    public let onSave: (CommandStepConfig) -> Void
-    @ObservedObject public var viewModel: SimpleCommandStepViewModel
-
-    public init(
-        viewModel: SimpleCommandStepViewModel? = nil,
-        onSave: @escaping (CommandStepConfig) -> Void
-    ) {
-        self.viewModel = viewModel ?? SimpleCommandStepViewModel()
-        self.onSave = onSave
-    }
-
-    public var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Add Custom Command")
-                    .font(.headline)
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Output Mode:")
-                            .font(.caption)
-                            .fontWeight(.medium)
-
-                        Picker("Output Mode", selection: $viewModel.outputMode) {
-                            ForEach(CommandOutputMode.allCases) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Command Template:")
-                            .font(.caption)
-                            .fontWeight(.medium)
-
-                        TextField(
-                            viewModel.outputMode == .stdoutText
-                                ? "printf '%s' {text} | tr '[:lower:]' '[:upper:]'"
-                                : (viewModel.outputMode == .none ? "curl -X POST -d \"$LEMONIN_TEXT\" https://example.com" : "ffmpeg -i {input} -vf fps=10 {output}"),
-                            text: $viewModel.command
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Insert:")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 6)], alignment: .leading, spacing: 6) {
-                            Button("+ Input ({input})") {
-                                if !viewModel.command.contains("{input}") {
-                                    viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{input}"
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            Button("+ Text ({text})") {
-                                if !viewModel.command.contains("{text}") {
-                                    viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{text}"
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            Button("+ $LEMONIN_TEXT") {
-                                if !viewModel.command.contains("$LEMONIN_TEXT") {
-                                    viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "\"$LEMONIN_TEXT\""
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            if viewModel.outputMode == .file {
-                                Button("+ Output ({output})") {
-                                    if !viewModel.command.contains("{output}") {
-                                        viewModel.command += (viewModel.command.isEmpty || viewModel.command.hasSuffix(" ") ? "" : " ") + "{output}"
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-
-                        Text("Use {text} as a standalone shell token, or \"$LEMONIN_TEXT\" inside double-quoted/JSON strings.")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-
-                    let validation = PipelineBuilderHelper.validateCommandTemplate(viewModel.command)
-                    let hasNonEmptyCommand = !viewModel.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    if !validation.isValid,
-                       hasNonEmptyCommand,
-                       let warning = validation.warningMessage {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.orange)
-                            Text(warning)
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.12))
-                        .cornerRadius(6)
-                    }
-
-                    if viewModel.outputMode == .file {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Output Format:")
-                                .font(.caption)
-                                .fontWeight(.medium)
-
-                            Picker("", selection: $viewModel.selectedExtension) {
-                                Text("Same as original / Auto").tag("")
-                                ForEach(viewModel.availableExtensions, id: \.self) { ext in
-                                    Text(ext.uppercased()).tag(ext)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                        }
-                    } else if viewModel.outputMode == .stdoutText {
-                        Text("Captures UTF-8 stdout as text (auto-copies to clipboard if this is the final step).")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    } else {
-                        Text("Runs for side effects only (exit code 0 succeeds with no output file).")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .padding(20)
-            }
-
-            Divider()
-
-            HStack {
-                Spacer()
-                Button("Add Step") {
-                    let config = PipelineBuilderHelper.makeSimpleCommandConfig(
-                        command: viewModel.command,
-                        targetExtension: viewModel.selectedExtension.isEmpty ? nil : viewModel.selectedExtension,
-                        outputMode: viewModel.outputMode
-                    )
-                    onSave(config)
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!PipelineBuilderHelper.validateCommandTemplate(viewModel.command).isValid)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+    private var labelText: String {
+        switch config.outputMode {
+        case .file:
+            return "file"
+        case .stdoutText:
+            return config.stdoutBehavior.shortBadge(fileExtension: config.stdoutFileExtension)
+        case .none:
+            return "run only"
         }
-        .frame(width: 480, height: 440)
     }
 }
 
 @MainActor
 public final class CommandStepBuilderViewModel: ObservableObject {
-    @Published public var command: String = ""
-    @Published public var customArguments: String = ""
-    @Published public var outputMode: CommandOutputMode = .file
-    @Published public var isDirectOutput: Bool = false
-    @Published public var expectedOutputPath: String = ""
-    @Published public var workingDirectory: String = ""
-    @Published public var onErrorCommand: String = ""
-    @Published public var copiedFeedback: String? = nil
+    @Published public var command: String
+    @Published public var customArguments: String
+    @Published public var isDirectOutput: Bool
+    @Published public var expectedOutputPath: String
+    @Published public var workingDirectory: String
+    @Published public var onErrorCommand: String
+    @Published public var outputMode: CommandOutputMode
+    @Published public var stdoutBehavior: StdoutOutputBehavior
+    @Published public var stdoutFileExtension: String
+    @Published public var showAdvancedOptions: Bool
 
-    public init() {}
+    public let isEditing: Bool
 
-    public var embeddedQuotedPlaceholder: String? {
-        let trimmedCommand = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedArgs = customArguments.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedOnErr = onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let expandedCommand = expandCommandArguments(in: trimmedCommand, arguments: trimmedArgs)
-        if let embedded = findQuoteEmbeddedPlaceholder(in: expandedCommand) {
-            return embedded
-        }
-        if let embedded = findQuoteEmbeddedPlaceholder(in: trimmedArgs) {
-            return embedded
-        }
-        if !trimmedOnErr.isEmpty {
-            let expandedOnErr = expandCommandArguments(in: trimmedOnErr, arguments: trimmedArgs)
-            if let embedded = findQuoteEmbeddedPlaceholder(in: expandedOnErr) {
-                return embedded
-            }
-        }
-        return nil
+    public init(existingConfig: CommandStepConfig? = nil) {
+        self.isEditing = existingConfig != nil
+        self.command = existingConfig?.command ?? ""
+        self.customArguments = existingConfig?.customArguments ?? ""
+        self.isDirectOutput = existingConfig?.isDirectOutput ?? false
+        self.expectedOutputPath = existingConfig?.expectedOutputPath ?? ""
+        self.workingDirectory = existingConfig?.workingDirectory ?? ""
+        self.onErrorCommand = existingConfig?.onErrorCommand ?? ""
+        self.outputMode = existingConfig?.outputMode ?? .file
+        self.stdoutBehavior = existingConfig?.stdoutBehavior ?? .passAsText
+        self.stdoutFileExtension = existingConfig?.stdoutFileExtension ?? ".txt"
+        self.showAdvancedOptions = !(existingConfig?.customArguments.isEmpty ?? true)
+            || (existingConfig?.isDirectOutput ?? false)
+            || !(existingConfig?.expectedOutputPath?.isEmpty ?? true)
+            || !(existingConfig?.workingDirectory?.isEmpty ?? true)
+            || !(existingConfig?.onErrorCommand?.isEmpty ?? true)
     }
 
-    public var isValid: Bool {
-        let trimmedCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedCmd.isEmpty else { return false }
-        guard embeddedQuotedPlaceholder == nil else { return false }
-        if outputMode == .file && isDirectOutput {
-            let trimmedExpected = expectedOutputPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedExpected.isEmpty else { return false }
+    public func appendPlaceholder(_ token: String) {
+        let trimmedTail = command.last?.isWhitespace ?? true
+        if command.isEmpty || trimmedTail {
+            command += token
+        } else {
+            command += " " + token
         }
-        return true
+    }
+
+    public func buildConfig() -> CommandStepConfig {
+        let trimmedExt = stdoutFileExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+        return CommandStepConfig(
+            command: command.trimmingCharacters(in: .whitespacesAndNewlines),
+            customArguments: customArguments.trimmingCharacters(in: .whitespacesAndNewlines),
+            isDirectOutput: (outputMode == .file) ? isDirectOutput : false,
+            expectedOutputPath: expectedOutputPath.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            workingDirectory: workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            onErrorCommand: onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            outputMode: outputMode,
+            stdoutBehavior: (outputMode == .stdoutText) ? stdoutBehavior : .passAsText,
+            stdoutFileExtension: (outputMode == .stdoutText && stdoutBehavior == .saveToFile) ? (trimmedExt.isEmpty ? ".txt" : trimmedExt) : nil
+        )
     }
 }
 
 @MainActor
 public struct CommandStepBuilderSheet: View {
     @Environment(\.dismiss) private var dismiss
-    public let onSave: (CommandStepConfig) -> Void
-    @ObservedObject public var viewModel: CommandStepBuilderViewModel
+    @StateObject private var viewModel: CommandStepBuilderViewModel
+    private let onSave: (CommandStepConfig) -> Void
 
-    private let placeholders = ["{input}", "{text}", "$LEMONIN_TEXT", "{output}", "{filename}", "{ext}", "{dir}", "{arguments}"]
+    private static let placeholders = [
+        "{input}", "{output}", "{filename}", "{ext}",
+        "{dir}", "{text}", "$LEMONIN_TEXT", "{arguments}"
+    ]
 
-    public init(
-        viewModel: CommandStepBuilderViewModel? = nil,
-        onSave: @escaping (CommandStepConfig) -> Void
-    ) {
-        self.viewModel = viewModel ?? CommandStepBuilderViewModel()
+    public init(existingConfig: CommandStepConfig? = nil, onSave: @escaping (CommandStepConfig) -> Void) {
+        let vm = CommandStepBuilderViewModel(existingConfig: existingConfig)
+        _viewModel = StateObject(wrappedValue: vm)
         self.onSave = onSave
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Add Terminal Command Step")
-                    .font(.headline)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(viewModel.isEditing ? "Edit Command Step" : "Add Command Step")
+                        .font(.headline)
+                    Text("Run a shell tool and pass its result to the next step")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
+            .padding(.vertical, 14)
 
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Output Mode:")
-                            .font(.caption)
-                            .fontWeight(.medium)
-                        Picker("Output Mode", selection: $viewModel.outputMode) {
-                            ForEach(CommandOutputMode.allCases) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                VStack(alignment: .leading, spacing: 16) {
+                    outputModeSection
+                    if viewModel.outputMode == .stdoutText {
+                        stdoutBehaviorSection
                     }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Dynamic Placeholders (Click to Copy):")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            if let copied = viewModel.copiedFeedback {
-                                Text("Copied \(copied)!")
-                                    .font(.caption2)
-                                    .foregroundColor(.green)
-                            }
-                        }
-
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 6)], alignment: .leading, spacing: 6) {
-                            ForEach(placeholders, id: \.self) { chip in
-                                Button(action: {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(chip, forType: .string)
-                                    viewModel.copiedFeedback = chip
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                                        if viewModel.copiedFeedback == chip {
-                                            viewModel.copiedFeedback = nil
-                                        }
-                                    }
-                                }) {
-                                    Text(chip)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 3)
-                                        .background(Color.accentColor.opacity(0.12))
-                                        .cornerRadius(4)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        Text("Use {text} standalone (not inside quotes), or \"$LEMONIN_TEXT\" inside double-quoted/JSON contexts.")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Shell Command Template:")
-                            .font(.caption)
-                            .fontWeight(.medium)
-                        TextField("e.g. ffmpeg -i {input} -c copy {output}", text: $viewModel.command)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Custom Arguments (optional):")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        TextField("e.g. -v error -y", text: $viewModel.customArguments)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                    }
-
-                    if viewModel.outputMode == .file {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Toggle("Is File Already Output During Execute?", isOn: $viewModel.isDirectOutput)
-                                .font(.subheadline)
-
-                            Text(viewModel.isDirectOutput
-                                ? "Command produces output file directly on disk. Expected Output Path is required."
-                                : "Command writes to {output} in temp directory, Lemonin will manage and persist the file."
-                            )
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("Expected Output Path:")
-                                    .font(.caption)
-                                    .fontWeight(.medium)
-                                if viewModel.isDirectOutput {
-                                    Text("(Required)")
-                                        .font(.caption2)
-                                        .foregroundColor(.red)
-                                } else {
-                                    Text("(Optional)")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            TextField("e.g. {dir}/{filename}_fixed.mp4 or {filename}.webp", text: $viewModel.expectedOutputPath)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12, design: .monospaced))
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Working Directory (optional, defaults to file dir):")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        TextField("e.g. {dir}", text: $viewModel.workingDirectory)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("On Error Command (optional, triggered if exitCode != 0):")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        TextField("e.g. printf 'Failed: %s\\n' {input} >> error.log", text: $viewModel.onErrorCommand)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                    }
-
-                    if let embedded = viewModel.embeddedQuotedPlaceholder {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.orange)
-                            Text("Unsafe quoted \(embedded): use \(embedded) standalone without surrounding quotes, or use \"$LEMONIN_TEXT\" inside quoted strings.")
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.12))
-                        .cornerRadius(6)
-                    }
+                    commandTemplateSection
+                    advancedDisclosureSection
                 }
                 .padding(20)
             }
@@ -1056,26 +803,206 @@ public struct CommandStepBuilderSheet: View {
 
             HStack {
                 Spacer()
-                Button("Add Step") {
-                    let trimmedExpected = viewModel.expectedOutputPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let config = CommandStepConfig(
-                        command: viewModel.command.trimmingCharacters(in: .whitespacesAndNewlines),
-                        customArguments: viewModel.customArguments.trimmingCharacters(in: .whitespacesAndNewlines),
-                        isDirectOutput: viewModel.outputMode == .file ? viewModel.isDirectOutput : false,
-                        expectedOutputPath: (viewModel.outputMode == .file && !trimmedExpected.isEmpty) ? trimmedExpected : nil,
-                        workingDirectory: viewModel.workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : viewModel.workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines),
-                        onErrorCommand: viewModel.onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : viewModel.onErrorCommand.trimmingCharacters(in: .whitespacesAndNewlines),
-                        outputMode: viewModel.outputMode
-                    )
-                    onSave(config)
+                Button(viewModel.isEditing ? "Save Step" : "Add Step") {
+                    onSave(viewModel.buildConfig())
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!viewModel.isValid)
+                .disabled(viewModel.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 480, height: 500)
+        .frame(width: 540, height: 520)
+    }
+
+    private var outputModeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Output Mode")
+                .font(.subheadline.weight(.semibold))
+
+            HStack(spacing: 8) {
+                ForEach(CommandOutputMode.allCases) { mode in
+                    let isSelected = viewModel.outputMode == mode
+                    Button(action: { viewModel.outputMode = mode }) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Image(systemName: mode.systemImageName)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(isSelected ? .accentColor : .secondary)
+                                Text(mode.displayName)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.primary)
+                            }
+                            Text(mode.subtitle)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(9)
+                        .background(isSelected ? Color.accentColor.opacity(0.12) : Color(NSColor.controlBackgroundColor))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.14), lineWidth: 1)
+                        )
+                        .cornerRadius(9)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var stdoutBehaviorSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("How should Lemonin use stdout?")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text("Choose how printed output flows to the next step")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                ForEach(StdoutOutputBehavior.allCases) { behavior in
+                    let isSelected = viewModel.stdoutBehavior == behavior
+                    Button(action: { viewModel.stdoutBehavior = behavior }) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Image(systemName: behavior.systemImageName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(isSelected ? .accentColor : .secondary)
+                                Text(behavior.displayName)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(.primary)
+                            }
+                            Text(behavior.subtitle)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(9)
+                        .background(isSelected ? Color.accentColor.opacity(0.12) : Color(NSColor.controlBackgroundColor))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.14), lineWidth: 1)
+                        )
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if viewModel.stdoutBehavior == .saveToFile {
+                HStack(spacing: 8) {
+                    Text("Output Extension:")
+                        .font(.caption.weight(.semibold))
+                    TextField(".txt", text: $viewModel.stdoutFileExtension)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(width: 110)
+                    Text("Used when saving stdout as a file")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(11)
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .cornerRadius(10)
+    }
+
+    private var commandTemplateSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Shell Command Template")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("Click pills below to insert")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            TextField("e.g. ffmpeg -i {input} -c copy {output}", text: $viewModel.command)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+
+            FlowLayout(spacing: 6) {
+                ForEach(Self.placeholders, id: \.self) { token in
+                    Button(token) {
+                        viewModel.appendPlaceholder(token)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .font(.system(size: 11, design: .monospaced))
+                }
+            }
+        }
+    }
+
+    private var advancedDisclosureSection: some View {
+        DisclosureGroup("Advanced Execution Options", isExpanded: $viewModel.showAdvancedOptions) {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Custom Arguments (optional, {arguments})")
+                        .font(.caption.weight(.medium))
+                    TextField("e.g. -v error -y", text: $viewModel.customArguments)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                }
+
+                if viewModel.outputMode == .file {
+                    Toggle("Command writes directly to final destination (skip temp file)", isOn: $viewModel.isDirectOutput)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Expected Output Path (optional)")
+                        .font(.caption.weight(.medium))
+                    TextField("e.g. {dir}/{filename}_fixed.mp4", text: $viewModel.expectedOutputPath)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Working Directory (optional)")
+                        .font(.caption.weight(.medium))
+                    TextField("e.g. {dir}", text: $viewModel.workingDirectory)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("On Error Command (optional fallback)")
+                        .font(.caption.weight(.medium))
+                    TextField("e.g. osascript -e 'display notification \"Failed\"'", text: $viewModel.onErrorCommand)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                }
+            }
+            .padding(.top, 8)
+        }
+        .padding(10)
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .cornerRadius(9)
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
     }
 }

@@ -985,60 +985,68 @@ public struct SettingsView: View {
     }
 
     private var pipelinesTabView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Custom Conversion Pipelines")
-                    .font(.headline)
-                Text("File-based conversion presets in Application Support that appear on the lemon pie.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            FlowLayout(spacing: 6) {
-                Button(action: {
-                    viewModel.pipelineToEdit = nil
-                    viewModel.isShowingAddPipelineSheet = true
-                }) {
-                    Label("Add", systemImage: "plus")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Custom Pipelines")
+                        .font(.headline)
+                    Text("Automate multi-step conversions & actions on the lemon pie.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
 
-                Button(action: {
-                    viewModel.openPipelinesFolder()
-                }) {
-                    Label("Open Folder", systemImage: "folder")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Open Pipelines folder in Finder")
+                Spacer()
 
-                Button(action: {
-                    viewModel.reloadPipelines()
-                }) {
-                    Label("Reload", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Reload presets from disk")
+                HStack(spacing: 6) {
+                    Button(action: {
+                        viewModel.pipelineToEdit = nil
+                        viewModel.isShowingAddPipelineSheet = true
+                    }) {
+                        Label("New Pipeline", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
 
-                Button(action: {
-                    viewModel.backupNow()
-                }) {
-                    Label("Backup Now", systemImage: "arrow.down.doc")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Create full backup of pipelines and app settings")
+                    Menu {
+                        Button {
+                            viewModel.openPipelinesFolder()
+                        } label: {
+                            Label("Open Folder", systemImage: "folder")
+                        }
 
-                Button(action: {
-                    viewModel.openBackupsFolder()
-                }) {
-                    Label("Backups", systemImage: "archivebox")
+                        Button {
+                            viewModel.reloadPipelines()
+                        } label: {
+                            Label("Reload from Disk", systemImage: "arrow.clockwise")
+                        }
+
+                        Button {
+                            viewModel.backupNow()
+                        } label: {
+                            Label("Backup Now", systemImage: "arrow.down.doc")
+                        }
+
+                        Button {
+                            viewModel.openBackupsFolder()
+                        } label: {
+                            Label("Backups…", systemImage: "archivebox")
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            viewModel.resetPipelines()
+                        } label: {
+                            Label("Reset to Default Presets", systemImage: "arrow.counterclockwise")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 14))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("More pipeline actions")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Open Backups folder in Finder")
             }
 
             if let msg = viewModel.bannerMessage {
@@ -1053,79 +1061,92 @@ public struct SettingsView: View {
             ScrollView {
                 VStack(spacing: 8) {
                     ForEach(pipelinesList) { pipeline in
-                        HStack(alignment: .top, spacing: 10) {
+                        HStack(alignment: .center, spacing: 12) {
                             Image(systemName: pipeline.icon)
-                                .font(.system(size: 16))
-                                .frame(width: 24, height: 24)
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(width: 32, height: 32)
                                 .foregroundColor(.accentColor)
-                                .padding(.top, 2)
+                                .background(Color.accentColor.opacity(0.12))
+                                .cornerRadius(8)
 
                             VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(pipeline.name)
-                                        .fontWeight(.medium)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    Text(pipeline.id)
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                }
+                                Text(pipeline.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
 
                                 if !pipeline.description.isEmpty {
                                     Text(pipeline.description)
                                         .font(.caption)
                                         .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                 }
 
                                 FlowLayout(spacing: 4) {
-                                    ForEach(Array(pipeline.steps.enumerated()), id: \.element.id) { idx, step in
-                                        Text(step.displayName)
-                                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    Text(pipeline.supportedSources.map(\.displayName).joined(separator: " / "))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.secondary.opacity(0.12))
+                                        .foregroundColor(.secondary)
+                                        .cornerRadius(4)
+
+                                    ForEach(pipeline.steps) { step in
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundColor(.secondary)
+
+                                        Text(pipelineStepPillText(step))
+                                            .font(.system(size: 10, weight: .semibold, design: stepIsCommand(step) ? .monospaced : .rounded))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(Color.accentColor.opacity(0.15))
+                                            .background(pipelineStepPillColor(step).opacity(0.14))
+                                            .foregroundColor(pipelineStepPillColor(step))
                                             .cornerRadius(4)
-
-                                        if idx < pipeline.steps.count - 1 {
-                                            Image(systemName: "arrow.right")
-                                                .font(.system(size: 8, weight: .bold))
-                                                .foregroundColor(.secondary)
-                                        }
                                     }
                                 }
                                 .padding(.top, 2)
                             }
 
-                            Spacer()
+                            Spacer(minLength: 8)
 
-                            Button(action: {
-                                viewModel.pipelineToEdit = pipeline
-                                viewModel.isShowingAddPipelineSheet = true
-                            }) {
-                                Image(systemName: "pencil")
-                                    .foregroundColor(.secondary)
+                            HStack(spacing: 6) {
+                                Button(action: {
+                                    viewModel.pipelineToEdit = pipeline
+                                    viewModel.isShowingAddPipelineSheet = true
+                                }) {
+                                    Image(systemName: "pencil")
+                                        .foregroundColor(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Edit Pipeline")
+
+                                Toggle("", isOn: Binding(
+                                    get: { pipeline.isEnabled },
+                                    set: { _ in viewModel.togglePipeline(pipeline) }
+                                ))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
+
+                                Button(action: { viewModel.deletePipeline(pipeline) }) {
+                                    Image(systemName: "trash")
+                                        .foregroundColor(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(pipelinesList.count <= 1)
+                                .help("Delete Pipeline")
                             }
-                            .buttonStyle(.borderless)
-                            .help("Edit Pipeline")
-
-                            Toggle("", isOn: Binding(
-                                get: { pipeline.isEnabled },
-                                set: { _ in viewModel.togglePipeline(pipeline) }
-                            ))
-                            .labelsHidden()
-
-                            Button(action: { viewModel.deletePipeline(pipeline) }) {
-                                Image(systemName: "trash")
-                                    .foregroundColor(.secondary)
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(pipelinesList.count <= 1)
                         }
-                        .padding(10)
-                        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
-                        .cornerRadius(8)
+                        .padding(11)
+                        .background(Color(NSColor.controlBackgroundColor).opacity(0.7))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                        )
+                        .cornerRadius(9)
+                        .opacity(pipeline.isEnabled ? 1.0 : 0.6)
                     }
                 }
                 .padding(.trailing, 10)
@@ -1139,14 +1160,41 @@ public struct SettingsView: View {
 
                 Spacer()
 
-                Button("Reset to Default Presets") {
-                    viewModel.resetPipelines()
-                }
-                .buttonStyle(.link)
+                Text("Changes apply immediately to radial pie")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
         }
         .onAppear {
             preferences.reloadPipelinesFromDisk()
+        }
+    }
+
+    private func stepIsCommand(_ step: PipelineStep) -> Bool {
+        if case .runCommand = step.kind { return true }
+        return false
+    }
+
+    private func pipelineStepPillText(_ step: PipelineStep) -> String {
+        switch step.kind {
+        case .convert(let target, _):
+            return "→ \(target.displayName)"
+        case .action(let action):
+            return action.displayName
+        case .runCommand(let config):
+            let bin = config.command.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: \.isWhitespace)
+                .first
+                .map(String.init) ?? "cmd"
+            return "$ \(bin)"
+        }
+    }
+
+    private func pipelineStepPillColor(_ step: PipelineStep) -> Color {
+        switch step.kind {
+        case .convert: return .blue
+        case .action: return .green
+        case .runCommand: return .orange
         }
     }
 
@@ -1288,7 +1336,7 @@ public struct SettingsView: View {
     }
 }
 
-private struct FlowLayout: Layout {
+struct FlowLayout: Layout {
     var spacing: CGFloat = 8
     var alignment: HorizontalAlignment = .leading
 
