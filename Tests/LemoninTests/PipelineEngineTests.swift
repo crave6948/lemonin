@@ -35,6 +35,7 @@ struct PipelineEngineTests {
         try await testTC13b_SpacesInFileNameAndPathEscaping(tempDir: tempDir)
         try await testTC14_ShellInterpreterExecution(sourceURL: sourcePNG, tempDir: tempDir)
         try testTC15_EnvironmentPATHAutoInjection()
+        try testTC15a_EnvironmentUTF8LocaleDefaults()
         try await testTC15b_PipeBufferDeadlockPrevention(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC16_NonZeroExitCodeErrorHandling(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC17_OnErrorCommandTriggeringOnFailure(sourceURL: sourcePNG, tempDir: tempDir)
@@ -46,7 +47,7 @@ struct PipelineEngineTests {
         testTC21_PresetVideoRebuildValidation()
         try testTC22_BackwardCompatibilityDeserialization()
 
-        print("  ✔ PipelineEngineTests passed (26/26 test cases).")
+        print("  ✔ PipelineEngineTests passed (27/27 test cases).")
     }
 
     static func testTC1_WebPToClipboard(sourceURL: URL, tempDir: URL) async throws {
@@ -465,6 +466,20 @@ struct PipelineEngineTests {
         let components = path.components(separatedBy: ":")
         let unique = Set(components)
         assert(components.count == unique.count, "TC15: PATH components must be unique (no duplicates)")
+    }
+
+    static func testTC15a_EnvironmentUTF8LocaleDefaults() throws {
+        let emptyEnv = makeEnvironmentWithInjectedPath(baseEnvironment: [:])
+        assert(emptyEnv["LANG"] == "en_US.UTF-8", "TC15a: Expected default LANG en_US.UTF-8 when missing, got \(String(describing: emptyEnv["LANG"]))")
+        assert(emptyEnv["LC_CTYPE"] == "UTF-8", "TC15a: Expected default LC_CTYPE UTF-8 when missing, got \(String(describing: emptyEnv["LC_CTYPE"]))")
+
+        let cLocaleEnv = makeEnvironmentWithInjectedPath(baseEnvironment: ["LANG": "C", "LC_CTYPE": "POSIX"])
+        assert(cLocaleEnv["LANG"] == "en_US.UTF-8", "TC15a: Expected C LANG to be overridden to en_US.UTF-8, got \(String(describing: cLocaleEnv["LANG"]))")
+        assert(cLocaleEnv["LC_CTYPE"] == "UTF-8", "TC15a: Expected POSIX LC_CTYPE to be overridden to UTF-8, got \(String(describing: cLocaleEnv["LC_CTYPE"]))")
+
+        let customUTF8Env = makeEnvironmentWithInjectedPath(baseEnvironment: ["LANG": "th_TH.UTF-8", "LC_CTYPE": "th_TH.UTF-8"])
+        assert(customUTF8Env["LANG"] == "th_TH.UTF-8", "TC15a: Expected existing UTF-8 LANG to be preserved, got \(String(describing: customUTF8Env["LANG"]))")
+        assert(customUTF8Env["LC_CTYPE"] == "th_TH.UTF-8", "TC15a: Expected existing UTF-8 LC_CTYPE to be preserved, got \(String(describing: customUTF8Env["LC_CTYPE"]))")
     }
 
     static func testTC15b_PipeBufferDeadlockPrevention(sourceURL: URL, tempDir: URL) async throws {
