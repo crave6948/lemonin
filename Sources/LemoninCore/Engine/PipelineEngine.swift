@@ -476,53 +476,153 @@ public struct PipelineEngine: Sendable {
                         )
                     }
 
-                    guard !rawStdout.contains(0x00) else {
-                        throw PipelineError.stepFailed(
-                            stepIndex: index,
-                            stepDescription: step.displayName,
-                            underlyingReason: "Command stdout contains binary NUL bytes and cannot be captured as text."
+                    switch config.stdoutBehavior {
+                    case .passAsText:
+                        guard !rawStdout.contains(0x00) else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Command stdout contains binary NUL bytes and cannot be captured as text."
+                            )
+                        }
+
+                        guard let decodedStdout = String(data: rawStdout, encoding: .utf8) else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Command stdout is not valid UTF-8 text."
+                            )
+                        }
+
+                        let normalized = Self.stripSingleTrailingNewline(decodedStdout)
+                        guard !normalized.isEmpty else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Command produced empty stdout."
+                            )
+                        }
+
+                        let stdoutFileURL = tempDir.appendingPathComponent("stdout_\(index).txt")
+                        let created = FileManager.default.createFile(
+                            atPath: stdoutFileURL.path,
+                            contents: Data(decodedStdout.utf8),
+                            attributes: [.posixPermissions: 0o600]
                         )
-                    }
+                        guard created else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Failed to write stdout artifact to temp directory."
+                            )
+                        }
+                        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stdoutFileURL.path)
 
-                    guard let decodedStdout = String(data: rawStdout, encoding: .utf8) else {
-                        throw PipelineError.stepFailed(
-                            stepIndex: index,
-                            stepDescription: step.displayName,
-                            underlyingReason: "Command stdout is not valid UTF-8 text."
+                        currentURL = stdoutFileURL
+                        temporaryFiles.append(stdoutFileURL)
+                        isCurrentPersistent = false
+                        hasActiveArtifact = true
+                        producedText = decodedStdout
+
+                        if index == pipeline.steps.count - 1 {
+                            do {
+                                try await activeClipboard.copy(text: normalized)
+                            } catch let pError as PipelineError {
+                                throw pError
+                            } catch {
+                                throw PipelineError.stepFailed(
+                                    stepIndex: index,
+                                    stepDescription: step.displayName,
+                                    underlyingReason: error.localizedDescription
+                                )
+                            }
+                        }
+
+                    case .readAsFilePath:
+                        guard !rawStdout.contains(0x00),
+                              let decodedStdout = String(data: rawStdout, encoding: .utf8) else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Command stdout is not valid UTF-8 file path text."
+                            )
+                        }
+
+                        let firstLine = decodedStdout
+                            .components(separatedBy: .newlines)
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .first(where: { !$0.isEmpty })
+
+                        guard let pathString = firstLine, !pathString.isEmpty else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Command produced empty file path on stdout."
+                            )
+                        }
+
+                        let resolvedURL: URL
+                        if (pathString as NSString).isAbsolutePath {
+                            resolvedURL = URL(fileURLWithPath: pathString)
+                        } else {
+                            resolvedURL = workDirURL.appendingPathComponent(pathString)
+                        }
+
+                        guard FileManager.default.fileExists(atPath: resolvedURL.path) else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "File path reported on stdout does not exist: \(resolvedURL.path)"
+                            )
+                        }
+
+                        currentURL = resolvedURL
+                        isCurrentPersistent = true
+                        hasActiveArtifact = true
+                        producedText = nil
+
+                    case .saveToFile:
+                        let sanitizedExt = StdoutOutputBehavior.sanitizedExtension(config.stdoutFileExtension)
+                        let baseSourceURL = hasActiveArtifact ? currentURL : effectiveDirURL.appendingPathComponent("output.txt")
+                        let finalDestination = FileNaming.makeUniqueDestinationURL(
+                            from: baseSourceURL,
+                            targetExtension: sanitizedExt,
+                            in: effectiveDirURL
                         )
-                    }
+                        do {
+                            try rawStdout.write(to: finalDestination, options: .atomic)
+                        } catch {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: error.localizedDescription
+                            )
+                        }
+                        currentURL = finalDestination
+                        savedOutputs.append(finalDestination)
+                        isCurrentPersistent = true
+                        hasActiveArtifact = true
+                        producedText = nil
 
-                    let normalized = Self.stripSingleTrailingNewline(decodedStdout)
-                    guard !normalized.isEmpty else {
-                        throw PipelineError.stepFailed(
-                            stepIndex: index,
-                            stepDescription: step.displayName,
-                            underlyingReason: "Command produced empty stdout."
-                        )
-                    }
+                    case .copyAndKeepOriginal:
+                        guard !rawStdout.contains(0x00),
+                              let decodedStdout = String(data: rawStdout, encoding: .utf8) else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Command stdout is not valid UTF-8 text."
+                            )
+                        }
 
-                    let stdoutFileURL = tempDir.appendingPathComponent("stdout_\(index).txt")
-                    let created = FileManager.default.createFile(
-                        atPath: stdoutFileURL.path,
-                        contents: Data(decodedStdout.utf8),
-                        attributes: [.posixPermissions: 0o600]
-                    )
-                    guard created else {
-                        throw PipelineError.stepFailed(
-                            stepIndex: index,
-                            stepDescription: step.displayName,
-                            underlyingReason: "Failed to write stdout artifact to temp directory."
-                        )
-                    }
-                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stdoutFileURL.path)
+                        let normalized = Self.stripSingleTrailingNewline(decodedStdout)
+                        guard !normalized.isEmpty else {
+                            throw PipelineError.stepFailed(
+                                stepIndex: index,
+                                stepDescription: step.displayName,
+                                underlyingReason: "Command produced empty stdout."
+                            )
+                        }
 
-                    currentURL = stdoutFileURL
-                    temporaryFiles.append(stdoutFileURL)
-                    isCurrentPersistent = false
-                    hasActiveArtifact = true
-                    producedText = decodedStdout
-
-                    if index == pipeline.steps.count - 1 {
                         do {
                             try await activeClipboard.copy(text: normalized)
                         } catch let pError as PipelineError {

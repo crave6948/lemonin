@@ -33,10 +33,71 @@ public enum CommandOutputMode: String, Codable, Sendable, Equatable, CaseIterabl
 
     public var displayName: String {
         switch self {
-        case .file: return "File"
-        case .stdoutText: return "Text (stdout)"
-        case .none: return "No Output"
+        case .file: return "File ({output})"
+        case .stdoutText: return "Printed Output (stdout)"
+        case .none: return "Run Only"
         }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .file: return "Command creates a file at {output} (e.g. ffmpeg, magick)."
+        case .stdoutText: return "Use what the command prints (text, file path, or saved file)."
+        case .none: return "Side-effect only (e.g. upload, webhook); keeps previous input."
+        }
+    }
+}
+
+public enum StdoutOutputBehavior: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
+    case passAsText = "text"
+    case readAsFilePath = "filePath"
+    case saveToFile = "saveFile"
+    case copyAndKeepOriginal = "copyKeep"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .passAsText: return "Pass as Text ({text})"
+        case .readAsFilePath: return "Read as File Path"
+        case .saveToFile: return "Save stdout to File"
+        case .copyAndKeepOriginal: return "Copy & Keep Original"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .passAsText: return "Send printed text to the next step (e.g. Copy to Clipboard)."
+        case .readAsFilePath: return "Treat printed output as a file path and pass that file forward."
+        case .saveToFile: return "Write printed output into a new file for the next step."
+        case .copyAndKeepOriginal: return "Copy printed text to clipboard; keep original file for next step."
+        }
+    }
+
+    public func shortBadge(fileExtension: String?) -> String {
+        switch self {
+        case .passAsText:
+            return "stdout → text"
+        case .readAsFilePath:
+            return "stdout → file path"
+        case .saveToFile:
+            let ext = Self.sanitizedExtension(fileExtension)
+            return "stdout → .\(ext)"
+        case .copyAndKeepOriginal:
+            return "stdout → copy+keep"
+        }
+    }
+
+    public static func sanitizedExtension(_ raw: String?) -> String {
+        guard let raw else { return "txt" }
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        if cleaned.isEmpty || cleaned.contains("/") || cleaned.contains("\\") || cleaned.contains("..") {
+            return "txt"
+        }
+        return cleaned
     }
 }
 
@@ -56,8 +117,12 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
 
     public var outputMode: CommandOutputMode
 
+    public var stdoutBehavior: StdoutOutputBehavior
+
+    public var stdoutFileExtension: String?
+
     private enum CodingKeys: String, CodingKey {
-        case id, command, customArguments, isDirectOutput, expectedOutputPath, workingDirectory, onErrorCommand, outputMode
+        case id, command, customArguments, isDirectOutput, expectedOutputPath, workingDirectory, onErrorCommand, outputMode, stdoutBehavior, stdoutFileExtension
     }
 
     public init(
@@ -68,7 +133,9 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
         expectedOutputPath: String? = nil,
         workingDirectory: String? = nil,
         onErrorCommand: String? = nil,
-        outputMode: CommandOutputMode = .file
+        outputMode: CommandOutputMode = .file,
+        stdoutBehavior: StdoutOutputBehavior = .passAsText,
+        stdoutFileExtension: String? = nil
     ) {
         self.id = id
         self.command = command
@@ -78,6 +145,8 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
         self.expectedOutputPath = expectedOutputPath
         self.workingDirectory = workingDirectory
         self.onErrorCommand = onErrorCommand
+        self.stdoutBehavior = (outputMode == .stdoutText) ? stdoutBehavior : .passAsText
+        self.stdoutFileExtension = (outputMode == .stdoutText && stdoutBehavior == .saveToFile) ? stdoutFileExtension : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -92,6 +161,10 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
         self.expectedOutputPath = try? container.decodeIfPresent(String.self, forKey: .expectedOutputPath)
         self.workingDirectory = try? container.decodeIfPresent(String.self, forKey: .workingDirectory)
         self.onErrorCommand = try? container.decodeIfPresent(String.self, forKey: .onErrorCommand)
+        let decodedStdoutBehavior = (try? container.decodeIfPresent(StdoutOutputBehavior.self, forKey: .stdoutBehavior)) ?? .passAsText
+        self.stdoutBehavior = (decodedMode == .stdoutText) ? decodedStdoutBehavior : .passAsText
+        let decodedExt = try? container.decodeIfPresent(String.self, forKey: .stdoutFileExtension)
+        self.stdoutFileExtension = (decodedMode == .stdoutText && decodedStdoutBehavior == .saveToFile) ? decodedExt : nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -103,6 +176,13 @@ public struct CommandStepConfig: Codable, Sendable, Equatable, Identifiable {
         try container.encode(isDirectOutput, forKey: .isDirectOutput)
         if outputMode != .file {
             try container.encode(outputMode, forKey: .outputMode)
+        }
+        if outputMode == .stdoutText && stdoutBehavior != .passAsText {
+            try container.encode(stdoutBehavior, forKey: .stdoutBehavior)
+        }
+        if outputMode == .stdoutText && stdoutBehavior == .saveToFile,
+           let ext = stdoutFileExtension, !ext.isEmpty {
+            try container.encode(ext, forKey: .stdoutFileExtension)
         }
         if let expected = expectedOutputPath, !expected.isEmpty {
             try container.encode(expected, forKey: .expectedOutputPath)
@@ -183,6 +263,8 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
         case workingDirectory
         case onErrorCommand
         case outputMode
+        case stdoutBehavior
+        case stdoutFileExtension
         case kind
     }
 
@@ -214,6 +296,8 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
                 let workDir = try? container.decodeIfPresent(String.self, forKey: .workingDirectory)
                 let onErr = try? container.decodeIfPresent(String.self, forKey: .onErrorCommand)
                 let outputMode = try container.decodeIfPresent(CommandOutputMode.self, forKey: .outputMode) ?? .file
+                let stdoutBehavior = (try? container.decodeIfPresent(StdoutOutputBehavior.self, forKey: .stdoutBehavior)) ?? .passAsText
+                let stdoutFileExt = try? container.decodeIfPresent(String.self, forKey: .stdoutFileExtension)
                 let config = CommandStepConfig(
                     id: UUID(),
                     command: command,
@@ -222,7 +306,9 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
                     expectedOutputPath: expectedPath,
                     workingDirectory: workDir,
                     onErrorCommand: onErr,
-                    outputMode: outputMode
+                    outputMode: outputMode,
+                    stdoutBehavior: stdoutBehavior,
+                    stdoutFileExtension: stdoutFileExt
                 )
                 self.kind = .runCommand(config: config)
 
@@ -265,6 +351,13 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
             try container.encode(config.isDirectOutput, forKey: .isDirectOutput)
             if config.outputMode != .file {
                 try container.encode(config.outputMode, forKey: .outputMode)
+            }
+            if config.outputMode == .stdoutText && config.stdoutBehavior != .passAsText {
+                try container.encode(config.stdoutBehavior, forKey: .stdoutBehavior)
+            }
+            if config.outputMode == .stdoutText && config.stdoutBehavior == .saveToFile,
+               let ext = config.stdoutFileExtension, !ext.isEmpty {
+                try container.encode(ext, forKey: .stdoutFileExtension)
             }
             if !config.customArguments.isEmpty {
                 try container.encode(config.customArguments, forKey: .customArguments)
