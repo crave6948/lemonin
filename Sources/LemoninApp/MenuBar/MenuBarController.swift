@@ -451,8 +451,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             do {
                 let result = try await clipboardConverter.execute(pipeline: pipeline, destinationFolder: nil)
                 if let firstSaved = result.savedOutputURLs.first {
+                    let persistentSourceURLs = FileManager.default.fileExists(atPath: result.sourceURL.path)
+                        ? [result.sourceURL]
+                        : []
                     recordLastConversion(
-                        sourceURLs: [],
+                        sourceURLs: persistentSourceURLs,
                         sourceName: result.sourceURL.lastPathComponent,
                         outputURL: firstSaved,
                         conversionKind: .pipeline(id: pipeline.id, name: pipeline.name)

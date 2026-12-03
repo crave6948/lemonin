@@ -144,10 +144,17 @@ public final class ClipboardConverter: Sendable {
     public func availablePipelines(for content: ClipboardContent? = nil) -> [ConversionPipeline] {
         let resolvedContent = content ?? inspectContent()
         switch resolvedContent {
+        case .fileURLs(let urls):
+            guard !urls.isEmpty else { return [] }
+            let categories = Set(urls.map { SourceCategory.from(url: $0) })
+            return preferences.pipelines.filter { $0.isEnabled && categories.isSubset(of: $0.supportedSources) }
+        case .rawImageData(let data):
+            guard !data.isEmpty else { return [] }
+            return preferences.enabledPipelines(for: .image)
         case .plainText(let text):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
             return preferences.enabledPipelines(for: .text)
-        case .fileURLs, .rawImageData, .empty:
+        case .empty:
             return []
         }
     }
@@ -157,33 +164,148 @@ public final class ClipboardConverter: Sendable {
         destinationFolder: URL? = nil
     ) async throws -> PipelineExecutionResult {
         let content = inspectContent()
-        guard case .plainText(let text) = content,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+
+        switch content {
+        case .empty:
             throw ClipboardConversionError.emptyClipboard
-        }
 
-        let staged: StagedTextFile
-        do {
-            staged = try TextStaging.stage(text, prefix: "Clipboard")
-        } catch {
-            throw ClipboardConversionError.conversionFailed(error.localizedDescription)
-        }
-        defer { staged.cleanup() }
+        case .plainText(let text):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ClipboardConversionError.emptyClipboard
+            }
 
-        let effectiveDestination = destinationFolder ?? preferences.configuredOutputFolderURL
+            let staged: StagedTextFile
+            do {
+                staged = try TextStaging.stage(text, prefix: "Clipboard")
+            } catch {
+                throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+            }
+            defer { staged.cleanup() }
 
-        do {
-            return try await engine.execute(
-                pipeline: pipeline,
-                sourceURL: staged.fileURL,
-                destinationFolder: effectiveDestination,
-                isSourcePersistent: false,
-                clipboardManager: clipboardManager
-            )
-        } catch let pError as PipelineError {
-            throw pError
-        } catch {
-            throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+            let effectiveDestination = destinationFolder ?? preferences.configuredOutputFolderURL
+
+            do {
+                return try await engine.execute(
+                    pipeline: pipeline,
+                    sourceURL: staged.fileURL,
+                    destinationFolder: effectiveDestination,
+                    isSourcePersistent: false,
+                    clipboardManager: clipboardManager
+                )
+            } catch let pError as PipelineError {
+                throw pError
+            } catch {
+                throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+            }
+
+        case .rawImageData(let data):
+            guard !data.isEmpty else {
+                throw ClipboardConversionError.emptyClipboard
+            }
+
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd_HHmmss"
+            let dateStr = formatter.string(from: Date())
+            let tempDir = FileManager.default.temporaryDirectory
+            let tempFileURL = tempDir.appendingPathComponent("Clipboard_\(dateStr).png")
+
+            if FileManager.default.fileExists(atPath: tempFileURL.path) {
+                try? FileManager.default.removeItem(at: tempFileURL)
+            }
+
+            do {
+                try data.write(to: tempFileURL)
+            } catch {
+                throw ClipboardConversionError.corruptedData
+            }
+            defer {
+                try? FileManager.default.removeItem(at: tempFileURL)
+            }
+
+            let effectiveDestination = destinationFolder ?? preferences.resolveDestinationFolder(for: nil)
+
+            do {
+                return try await engine.execute(
+                    pipeline: pipeline,
+                    sourceURL: tempFileURL,
+                    destinationFolder: effectiveDestination,
+                    isSourcePersistent: false,
+                    clipboardManager: clipboardManager
+                )
+            } catch let pError as PipelineError {
+                throw pError
+            } catch {
+                throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+            }
+
+        case .fileURLs(let urls):
+            guard !urls.isEmpty else {
+                throw ClipboardConversionError.emptyClipboard
+            }
+
+            let effectiveDestination = destinationFolder ?? preferences.customOutputFolderURL
+
+            if urls.count == 1 {
+                let source = urls[0]
+                guard FileManager.default.fileExists(atPath: source.path) else {
+                    throw ClipboardConversionError.conversionFailed("Source file does not exist: \(source.lastPathComponent)")
+                }
+                do {
+                    return try await engine.execute(
+                        pipeline: pipeline,
+                        sourceURL: source,
+                        destinationFolder: effectiveDestination,
+                        isSourcePersistent: true,
+                        clipboardManager: clipboardManager
+                    )
+                } catch let pError as PipelineError {
+                    throw pError
+                } catch {
+                    throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+                }
+            } else {
+                var allSavedURLs: [URL] = []
+                var totalStepsCount = 0
+                var anyOutputFile = false
+                var lastFinalURL = urls[0]
+                var lastProducedText: String?
+
+                for url in urls {
+                    guard FileManager.default.fileExists(atPath: url.path) else {
+                        throw ClipboardConversionError.conversionFailed("Source file does not exist: \(url.lastPathComponent)")
+                    }
+                    do {
+                        let res = try await engine.execute(
+                            pipeline: pipeline,
+                            sourceURL: url,
+                            destinationFolder: effectiveDestination,
+                            isSourcePersistent: true,
+                            clipboardManager: clipboardManager
+                        )
+                        allSavedURLs.append(contentsOf: res.savedOutputURLs)
+                        totalStepsCount += res.executedStepsCount
+                        anyOutputFile = anyOutputFile || res.hasOutputFile
+                        lastFinalURL = res.finalURL
+                        if let text = res.producedText {
+                            lastProducedText = text
+                        }
+                    } catch let pError as PipelineError {
+                        throw pError
+                    } catch {
+                        throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+                    }
+                }
+
+                return PipelineExecutionResult(
+                    pipelineID: pipeline.id,
+                    sourceURL: urls[0],
+                    finalURL: lastFinalURL,
+                    savedOutputURLs: allSavedURLs,
+                    executedStepsCount: totalStepsCount,
+                    hasOutputFile: anyOutputFile,
+                    producedText: lastProducedText
+                )
+            }
         }
     }
 

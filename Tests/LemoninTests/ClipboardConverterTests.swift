@@ -26,6 +26,8 @@ struct ClipboardConverterTests {
         try await testConvertMultipleFileURLs(tempDir: tempDir)
         try await testCorruptedDataThrows(tempDir: tempDir)
         try await testCustomDestinationFolder(tempDir: tempDir)
+        try await testAvailablePipelinesForFilesAndRawImage(tempDir: tempDir)
+        try await testExecutePipelineForFilesAndRawImage(tempDir: tempDir)
         testMockClipboardManagerReadContent(tempDir: tempDir)
 
         print("  ✔ ClipboardConverterTests passed.")
@@ -326,6 +328,138 @@ struct ClipboardConverterTests {
         let textResult = try await converter.convert(to: .txt)
         assert(textResult.isSourcePersistent == false, "Plain text clipboard conversion must mark source as non-persistent")
         assert(FileManager.default.fileExists(atPath: textResult.outputURL.path), "Output TXT must exist")
+    }
+
+    static func testAvailablePipelinesForFilesAndRawImage(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
+        let imagePipeline = ConversionPipeline(
+            id: "test-img-pipe",
+            name: "Image Pipe",
+            icon: "photo",
+            description: "Converts image to JPEG",
+            supportedSources: [.image],
+            steps: [
+                .convert(target: .jpeg, saveOutput: true)
+            ],
+            isEnabled: true
+        )
+        let imageAndPdfPipeline = ConversionPipeline(
+            id: "test-img-pdf-pipe",
+            name: "Image + PDF Pipe",
+            icon: "doc",
+            description: "Converts image or PDF to PNG",
+            supportedSources: [.image, .pdf],
+            steps: [
+                .convert(target: .png, saveOutput: true)
+            ],
+            isEnabled: true
+        )
+        let disabledImagePipeline = ConversionPipeline(
+            id: "test-disabled-img-pipe",
+            name: "Disabled Image Pipe",
+            icon: "photo",
+            description: "Disabled",
+            supportedSources: [.image],
+            steps: [
+                .convert(target: .webp, saveOutput: true)
+            ],
+            isEnabled: false
+        )
+        for p in prefs.pipelines {
+            prefs.deletePipeline(id: p.id)
+        }
+        prefs.addPipeline(imagePipeline)
+        prefs.addPipeline(imageAndPdfPipeline)
+        prefs.addPipeline(disabledImagePipeline)
+
+        let png1 = tempDir.appendingPathComponent("pipe_1.png")
+        let png2 = tempDir.appendingPathComponent("pipe_2.png")
+        let pdf1 = tempDir.appendingPathComponent("pipe_1.pdf")
+        try createSyntheticPNG(at: png1, width: 32, height: 32)
+        try createSyntheticPNG(at: png2, width: 32, height: 32)
+        let pdfDoc = PDFDocument()
+        _ = pdfDoc.write(to: pdf1)
+
+        let mockClipboard = MockClipboardManager()
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
+
+        // Single image file
+        mockClipboard.stagedContent = .fileURLs([png1])
+        assert(converter.availablePipelines().map(\.id) == ["test-img-pipe", "test-img-pdf-pipe"])
+
+        // Multiple image files
+        mockClipboard.stagedContent = .fileURLs([png1, png2])
+        assert(converter.availablePipelines().map(\.id) == ["test-img-pipe", "test-img-pdf-pipe"])
+
+        // Mixed image + PDF files -> only intersection
+        mockClipboard.stagedContent = .fileURLs([png1, pdf1])
+        assert(converter.availablePipelines().map(\.id) == ["test-img-pdf-pipe"])
+
+        // Raw image data
+        let pngData = makeSyntheticPNGData(width: 32, height: 32)
+        mockClipboard.stagedContent = .rawImageData(pngData)
+        assert(converter.availablePipelines().map(\.id) == ["test-img-pipe", "test-img-pdf-pipe"])
+
+        // Empty raw image data & empty clipboard
+        mockClipboard.stagedContent = .rawImageData(Data())
+        assert(converter.availablePipelines().isEmpty)
+        mockClipboard.stagedContent = .empty
+        assert(converter.availablePipelines().isEmpty)
+    }
+
+    static func testExecutePipelineForFilesAndRawImage(tempDir: URL) async throws {
+        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
+        defer { cleanup() }
+
+        let imageToJpegPipeline = ConversionPipeline(
+            id: "test-exec-img-jpeg",
+            name: "Image to JPEG",
+            icon: "photo",
+            description: "Convert image to JPEG and save",
+            supportedSources: [.image],
+            steps: [
+                .convert(target: .jpeg, saveOutput: true)
+            ],
+            isEnabled: true
+        )
+        for p in prefs.pipelines {
+            prefs.deletePipeline(id: p.id)
+        }
+        prefs.addPipeline(imageToJpegPipeline)
+
+        let outFolder = tempDir.appendingPathComponent("out_pipeline")
+        try FileManager.default.createDirectory(at: outFolder, withIntermediateDirectories: true)
+
+        let png1 = tempDir.appendingPathComponent("exec_1.png")
+        let png2 = tempDir.appendingPathComponent("exec_2.png")
+        try createSyntheticPNG(at: png1, width: 32, height: 32)
+        try createSyntheticPNG(at: png2, width: 32, height: 32)
+
+        let mockClipboard = MockClipboardManager()
+        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
+
+        // Single file URL
+        mockClipboard.stagedContent = .fileURLs([png1])
+        let singleResult = try await converter.execute(pipeline: imageToJpegPipeline, destinationFolder: outFolder)
+        assert(singleResult.savedOutputURLs.count == 1)
+        assert(FileManager.default.fileExists(atPath: singleResult.savedOutputURLs[0].path))
+        assert(singleResult.savedOutputURLs[0].pathExtension.lowercased() == "jpg")
+
+        // Multiple file URLs
+        mockClipboard.stagedContent = .fileURLs([png1, png2])
+        let multiResult = try await converter.execute(pipeline: imageToJpegPipeline, destinationFolder: outFolder)
+        assert(multiResult.savedOutputURLs.count == 2)
+        assert(multiResult.savedOutputURLs.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+
+        // Raw image data
+        let pngData = makeSyntheticPNGData(width: 32, height: 32)
+        mockClipboard.stagedContent = .rawImageData(pngData)
+        let rawResult = try await converter.execute(pipeline: imageToJpegPipeline, destinationFolder: outFolder)
+        assert(rawResult.savedOutputURLs.count == 1)
+        assert(FileManager.default.fileExists(atPath: rawResult.savedOutputURLs[0].path))
+        assert(!FileManager.default.fileExists(atPath: rawResult.sourceURL.path), "Temp clipboard image must be cleaned up")
     }
 
     static func testMockClipboardManagerReadContent(tempDir: URL) {
