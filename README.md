@@ -12,6 +12,8 @@
 
 A native macOS menu bar utility for instant file conversion. Drag files from Finder, hold `Shift`, and drop them onto a radial menu under your cursor.
 
+![lemonin demo](assets/lemonin-demo.gif)
+
 ## Features
 
 - **Shift + Drag Radial Menu**: Appears under your cursor only while dragging files with `Shift` held. Supports dwell-hover submenus (Concentric Ring or Drill-down Sub-pie), batch drops, and optional sound feedback.
