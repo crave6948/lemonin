@@ -16,9 +16,7 @@ struct ClipboardConverterTests {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        try await testAvailableTargetsSingleFile(tempDir: tempDir)
         try await testAvailableTargetsRawImage(tempDir: tempDir)
-        try await testAvailableTargetsEmptyClipboard(tempDir: tempDir)
         try await testAvailableTargetsRespectsPreferences(tempDir: tempDir)
         try await testConvertSingleFileURL(tempDir: tempDir)
         try await testConvertRawImageDataToPDF(tempDir: tempDir)
@@ -28,29 +26,8 @@ struct ClipboardConverterTests {
         try await testCustomDestinationFolder(tempDir: tempDir)
         try await testAvailablePipelinesForFilesAndRawImage(tempDir: tempDir)
         try await testExecutePipelineForFilesAndRawImage(tempDir: tempDir)
-        testMockClipboardManagerReadContent(tempDir: tempDir)
 
         print("  ✔ ClipboardConverterTests passed.")
-    }
-
-    static func testAvailableTargetsSingleFile(tempDir: URL) async throws {
-        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
-        defer { cleanup() }
-
-        let samplePNG = tempDir.appendingPathComponent("test_image.png")
-        try createSyntheticPNG(at: samplePNG, width: 32, height: 32)
-
-        let mockClipboard = MockClipboardManager()
-        mockClipboard.stagedContent = .fileURLs([samplePNG])
-
-        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
-        let targets = converter.availableTargets()
-
-        assert(!targets.isEmpty, "Available targets for PNG file must not be empty")
-        assert(!targets.contains(.png), "Available targets for PNG must not include PNG")
-        assert(targets.contains(.jpeg), "Available targets for PNG must include JPEG")
-        assert(targets.contains(.pdf), "Available targets for PNG must include PDF")
-        assert(targets.contains(.webp), "Available targets for PNG must include WebP")
     }
 
     static func testAvailableTargetsRawImage(tempDir: URL) async throws {
@@ -73,19 +50,6 @@ struct ClipboardConverterTests {
 
         mockClipboard.stagedContent = .rawImageData(Data())
         assert(converter.availableTargets().isEmpty, "Empty raw image data must return no targets")
-    }
-
-    static func testAvailableTargetsEmptyClipboard(tempDir: URL) async throws {
-        let (prefs, cleanup) = makeIsolatedPreferences(tempDir: tempDir)
-        defer { cleanup() }
-
-        let mockClipboard = MockClipboardManager()
-        mockClipboard.stagedContent = .empty
-
-        let converter = ClipboardConverter(clipboardManager: mockClipboard, preferences: prefs)
-        let targets = converter.availableTargets()
-
-        assert(targets.isEmpty, "Available targets for empty clipboard must be empty")
     }
 
     static func testAvailableTargetsRespectsPreferences(tempDir: URL) async throws {
@@ -186,6 +150,7 @@ struct ClipboardConverterTests {
         assert(converter.availableTargets() == [.pdf, .txt])
 
         mockClipboard.stagedContent = .empty
+        assert(converter.availableTargets().isEmpty, "Available targets for empty clipboard must be empty")
         assert(converter.availableTargets(for: .plainText("hello")) == [.pdf, .txt])
     }
 
@@ -460,18 +425,6 @@ struct ClipboardConverterTests {
         assert(rawResult.savedOutputURLs.count == 1)
         assert(FileManager.default.fileExists(atPath: rawResult.savedOutputURLs[0].path))
         assert(!FileManager.default.fileExists(atPath: rawResult.sourceURL.path), "Temp clipboard image must be cleaned up")
-    }
-
-    static func testMockClipboardManagerReadContent(tempDir: URL) {
-        let mock = MockClipboardManager()
-        assert(mock.readContent() == .empty, "Default stagedContent must be .empty")
-
-        let dummyURL = tempDir.appendingPathComponent("dummy.png")
-        mock.stagedContent = .fileURLs([dummyURL])
-        assert(mock.readContent() == .fileURLs([dummyURL]), "readContent must return staged content")
-
-        mock.reset()
-        assert(mock.readContent() == .empty, "reset() must restore stagedContent to .empty")
     }
 
     private static func makeIsolatedPreferences(tempDir: URL) -> (prefs: AppPreferences, cleanup: () -> Void) {

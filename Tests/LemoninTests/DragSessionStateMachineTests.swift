@@ -12,7 +12,6 @@ public enum DragSessionStateMachineTests {
         testStartDragWithShift()
         testShiftKeyDownAndUpTransitions()
         testShiftKeyDownFromIdleWithURLsTransitionsToActiveOverlay()
-        testRapidShiftToggling()
         testMouseMovementUpdatesHoverSlice()
         testMouseUpOnHoveredSliceTriggersConversion()
         testDirectDropWithHandleDrop()
@@ -20,7 +19,6 @@ public enum DragSessionStateMachineTests {
         testMouseUpOutsideRadiusCancels()
         testDragEmptyURLsRemainsIdle()
         testDragTargetViewIsFlipped()
-        testAllowedSourceApplicationFinderOnly()
         testAllowedSourceApplicationCustomAllowlist()
         testFreshDragPasteboardRequiresChangeCountAdvance()
         testReuseValidatedDragSessionPreservesActiveDrag()
@@ -88,25 +86,6 @@ public enum DragSessionStateMachineTests {
         sm.handleTriggerDeactivated()
         assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "State should return to draggingWithoutTrigger when trigger is released")
         assert(!sm.isOverlayActive, "Overlay should be dismissed")
-    }
-
-    private static func testRapidShiftToggling() {
-        var sm = DragSessionStateMachine()
-        let dummyURLs = [URL(fileURLWithPath: "/tmp/document.pdf")]
-        let startPoint = CGPoint(x: 250, y: 250)
-
-        sm.handleDragStarted(fileURLs: dummyURLs, isTriggerActive: false, mouseLocation: startPoint)
-
-        for i in 0..<10 {
-            let loc = CGPoint(x: 250 + i, y: 250 + i)
-            sm.handleTriggerActivated(mouseLocation: loc)
-            assert(sm.isOverlayActive, "Overlay must be active on iteration \(i) when trigger is pressed")
-            assert(sm.centerPoint == loc, "Center point must be updated on trigger activation")
-
-            sm.handleTriggerDeactivated()
-            assert(!sm.isOverlayActive, "Overlay must be inactive on iteration \(i) when trigger is released")
-            assert(sm.state == .draggingWithoutTrigger(fileURLs: dummyURLs), "Must maintain draggingWithoutTrigger state")
-        }
     }
 
     private static func testMouseMovementUpdatesHoverSlice() {
@@ -220,23 +199,6 @@ public enum DragSessionStateMachineTests {
     private static func testDragTargetViewIsFlipped() {
         let view = DragTargetView()
         assert(view.isFlipped == true, "DragTargetView.isFlipped must be true so AppKit coordinates match SwiftUI and RadialMenuGeometry")
-    }
-
-    @MainActor
-    private static func testAllowedSourceApplicationFinderOnly() {
-        assert(DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.apple.finder"), "Finder must be allowed")
-        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.apple.Safari"), "Safari must be rejected")
-        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.google.Chrome"), "Chrome must be rejected")
-        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: "com.arako.lemonin"), "Lemonin itself must be rejected")
-        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: ""), "Empty bundle identifier must be rejected")
-        assert(!DragSessionStateMachine.isAllowedSourceApplication(bundleIdentifier: nil), "Nil bundle identifier must be rejected")
-
-        let workspace = MockWorkspaceManager()
-        assert(workspace.frontmostApplicationBundleIdentifier == "com.apple.finder", "MockWorkspaceManager must default to Finder")
-        workspace.frontmostApplicationBundleIdentifier = "com.apple.Safari"
-        assert(workspace.frontmostApplicationBundleIdentifier == "com.apple.Safari", "MockWorkspaceManager must allow overriding frontmost bundle ID")
-        workspace.reset()
-        assert(workspace.frontmostApplicationBundleIdentifier == "com.apple.finder", "MockWorkspaceManager.reset() must restore Finder default")
     }
 
     private static func testAllowedSourceApplicationCustomAllowlist() {

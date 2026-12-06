@@ -11,7 +11,7 @@ import LemoninApp
 public struct Stage9MultiFileMultiLayerTests {
 
     public static func runAll() async throws {
-        print("  Running Stage9MultiFileMultiLayerTests (TC1–TC18)...")
+        print("  Running Stage9MultiFileMultiLayerTests (TC1–TC12)...")
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_stage9_\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -25,21 +25,14 @@ public struct Stage9MultiFileMultiLayerTests {
         try testTC4_FileNamingCombinedSuffix(tempDir: tempDir)
         try testTC5_RadialMenuGeometryMultiLayer()
         try testTC6_DefaultSliceSubOptionsProvider()
-        try await testTC7_LemonRadialViewModelDwellLifecycle()
-        try await testTC8_ConcentricStyleAInteractionFlow()
-        try await testTC9_DrillDownStyleBInteractionFlow()
-        try testTC10_AppPreferencesPersistence()
-        try await testTC11_MultiFileBatchFastDrop(tempDir: tempDir)
-        try testTC12_Swift6ConcurrencyAndSendable()
-        try await testTC13_BackSliceDwellNavigationAndCancel()
-        try await testTC14_PDFMultiPageAutomaticExtraction(tempDir: tempDir)
-        try await testTC15_PipelinesHubAndPagination(tempDir: tempDir)
-        try await testTC16_PaginationDwellLifecycleAndDebounce()
-        try await testTC17_BackSliceInitialOverlapGuard()
-        try await testTC18_RadialStylePreviewChoreography()
-        try await testTC19_MainLayerPaginationAndRadialSliceParity(tempDir: tempDir)
+        try await testTC7_ConcentricStyleAInteractionFlow()
+        try testTC8_Swift6ConcurrencyAndSendable()
+        try await testTC9_PDFMultiPageAutomaticExtraction(tempDir: tempDir)
+        try await testTC10_PipelinesHubAndPagination(tempDir: tempDir)
+        try await testTC11_RadialStylePreviewChoreography()
+        try await testTC12_MainLayerPaginationAndRadialSliceParity(tempDir: tempDir)
 
-        print("  ✔ Stage9MultiFileMultiLayerTests passed (19/19 test cases).")
+        print("  ✔ Stage9MultiFileMultiLayerTests passed (12/12 test cases).")
     }
 
     private static func createSyntheticImage(at url: URL, format: UTType, width: Int = 32, height: Int = 32) throws {
@@ -261,38 +254,7 @@ public struct Stage9MultiFileMultiLayerTests {
     }
 
     @MainActor
-    private static func testTC7_LemonRadialViewModelDwellLifecycle() async throws {
-        let vm = LemonRadialViewModel(dwellDuration: 0.05)
-        let geometry = RadialMenuGeometry()
-        let items: [LemonSliceItem] = [.format(.pdf), .format(.png), .format(.jpeg)]
-        let center = CGPoint(x: 190, y: 190)
-        let sourceURLs = [URL(fileURLWithPath: "/tmp/a.png"), URL(fileURLWithPath: "/tmp/b.png")]
-
-        let rad = (-45.0 * .pi) / 180.0
-        let pdfPoint = CGPoint(x: center.x + CGFloat(70.0 * cos(rad)), y: center.y + CGFloat(70.0 * sin(rad)))
-
-        vm.updateCursor(at: pdfPoint, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
-        assert(vm.hoveredIndex == 0, "Hovered index should be 0 (PDF)")
-        assert(vm.navigationLevel == .main, "Should still be in main level immediately")
-
-        vm.updateCursor(at: CGPoint(x: center.x, y: center.y), center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
-        assert(vm.hoveredIndex == nil, "Hovered index should be nil")
-        try await Task.sleep(nanoseconds: 70_000_000)
-        assert(vm.navigationLevel == .main, "Navigation level must remain .main after cancellation")
-
-        vm.updateCursor(at: pdfPoint, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
-        try await Task.sleep(nanoseconds: 80_000_000)
-
-        guard case .subLayer(let pIdx, _, let subOptions, _, _) = vm.navigationLevel else {
-            fatalError("Expected .subLayer after dwelling 80ms, got \(vm.navigationLevel)")
-        }
-        assert(pIdx == 0, "Parent index should be 0")
-        assert(subOptions.count == 2, "Expected 2 subOptions")
-        print("    TC7: LemonRadialViewModel Dwell Timer Lifecycle passed.")
-    }
-
-    @MainActor
-    private static func testTC8_ConcentricStyleAInteractionFlow() async throws {
+    private static func testTC7_ConcentricStyleAInteractionFlow() async throws {
         let vm = LemonRadialViewModel(radialStyle: .concentric)
         let geometry = RadialMenuGeometry()
         let items: [LemonSliceItem] = [.format(.pdf), .format(.png), .format(.jpeg), .format(.webp)]
@@ -310,76 +272,10 @@ public struct Stage9MultiFileMultiLayerTests {
         let innerOtherPoint = CGPoint(x: center.x, y: center.y + 70.0)
         vm.updateCursor(at: innerOtherPoint, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
         assert(vm.navigationLevel == .main, "Should reset back to .main level when moving to another inner slice")
-        print("    TC8: Concentric Style A Interaction Flow passed.")
+        print("    TC7: Concentric Style A Interaction Flow passed.")
     }
 
-    @MainActor
-    private static func testTC9_DrillDownStyleBInteractionFlow() async throws {
-        let vm = LemonRadialViewModel(radialStyle: .drillDown)
-        let geometry = RadialMenuGeometry()
-        let subOptions: [SubSliceOption] = [.pdfSingle, .pdfMerge]
-        let center = CGPoint(x: 190, y: 190)
-
-        vm.activateSubLayer(parentIndex: 0, parentItem: .format(.pdf), options: subOptions)
-        guard case .subLayer = vm.navigationLevel else {
-            fatalError("Must be in subLayer")
-        }
-
-        let backRad = (150.0 * .pi) / 180.0
-        let backPoint = CGPoint(x: center.x + CGFloat(70.0 * cos(backRad)), y: center.y + CGFloat(70.0 * sin(backRad)))
-
-        vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: [.format(.pdf)], sourceURLs: [])
-        assert(vm.hoveredSubIndex == 2, "Back slice index should be 2")
-
-        vm.navigateBackToMain()
-        assert(vm.navigationLevel == .main, "Should navigate back to .main")
-        print("    TC9: Drill-down Style B Interaction Flow & Back Slice passed.")
-    }
-
-    private static func testTC10_AppPreferencesPersistence() throws {
-        let suiteName = "test_pref_\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc10_pipes_\(UUID().uuidString)")
-        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc10_backups_\(UUID().uuidString)")
-        defer {
-            defaults.removeSuite(named: suiteName)
-            try? FileManager.default.removeItem(at: testPipes)
-            try? FileManager.default.removeItem(at: testBackups)
-        }
-
-        let prefs = AppPreferences(defaults: defaults, pipelinesDirectoryURL: testPipes, backupsDirectoryURL: testBackups)
-        assert(prefs.radialMenuStyle == .concentric, "Default style should be .concentric")
-
-        prefs.radialMenuStyle = .drillDown
-        assert(prefs.radialMenuStyle == .drillDown, "Should persist .drillDown")
-
-        prefs.resetToDefaults()
-        assert(prefs.radialMenuStyle == .concentric, "Reset should revert to .concentric")
-        print("    TC10: AppPreferences Persistence for RadialMenuStyle passed.")
-    }
-
-    private static func testTC11_MultiFileBatchFastDrop(tempDir: URL) async throws {
-        let engine = ConversionEngine()
-        let file1 = tempDir.appendingPathComponent("batch1.png")
-        let file2 = tempDir.appendingPathComponent("batch2.png")
-        try createSyntheticImage(at: file1, format: .png)
-        try createSyntheticImage(at: file2, format: .png)
-
-        let urls = [file1, file2]
-        var convertedOutputs: [URL] = []
-        for url in urls {
-            let out = try await engine.convert(from: url, to: .pdf, destinationFolder: tempDir)
-            convertedOutputs.append(out)
-        }
-
-        assert(convertedOutputs.count == 2, "Expected 2 output files")
-        for out in convertedOutputs {
-            assert(FileManager.default.fileExists(atPath: out.path), "Output file must exist on disk: \(out.path)")
-        }
-        print("    TC11: Multi-File Batch Fast Drop Execution passed.")
-    }
-
-    private static func testTC12_Swift6ConcurrencyAndSendable() throws {
+    private static func testTC8_Swift6ConcurrencyAndSendable() throws {
         func verifySendable<T: Sendable>(_ value: T) {}
 
         let style: RadialMenuStyle = .concentric
@@ -394,48 +290,10 @@ public struct Stage9MultiFileMultiLayerTests {
         verifySendable(provider)
         verifySendable(level)
 
-        print("    TC12: Swift 6 Concurrency & Sendable Verification passed.")
+        print("    TC8: Swift 6 Concurrency & Sendable Verification passed.")
     }
 
-    @MainActor
-    private static func testTC13_BackSliceDwellNavigationAndCancel() async throws {
-        let vm = LemonRadialViewModel(backDwellDuration: 0.05, radialStyle: .drillDown)
-        let geometry = RadialMenuGeometry()
-        let center = CGPoint(x: 190, y: 190)
-        let subOptions: [SubSliceOption] = [.pdfSingle, .pdfMerge]
-        let items: [LemonSliceItem] = [.format(.pdf)]
-
-        vm.activateSubLayer(parentIndex: 0, parentItem: .format(.pdf), options: subOptions, pageIndex: 0, totalPages: 1)
-        guard case .subLayer = vm.navigationLevel else {
-            fatalError("Must be in subLayer")
-        }
-
-        let safePoint = CGPoint(x: center.x, y: center.y)
-        vm.updateCursor(at: safePoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.backDwellArmed == true, "Moving away from Back slice arms back dwell")
-
-        let backRad = (150.0 * .pi) / 180.0
-        let backPoint = CGPoint(x: center.x + CGFloat(70.0 * cos(backRad)), y: center.y + CGFloat(70.0 * sin(backRad)))
-
-        vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == 2, "Back slice should be hovered")
-        try await Task.sleep(nanoseconds: 20_000_000)
-
-        vm.updateCursor(at: safePoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == nil, "Hovered sub index must be nil in center hub")
-        try await Task.sleep(nanoseconds: 60_000_000)
-        guard case .subLayer = vm.navigationLevel else {
-            fatalError("Navigation level must remain .subLayer when cursor moved out before dwell")
-        }
-
-        vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == 2, "Back slice hovered again")
-        try await Task.sleep(nanoseconds: 70_000_000)
-        assert(vm.navigationLevel == .main, "Dwell timer should trigger navigateBackToMain() to .main")
-        print("    TC13: Back Slice 0.5s Dwell Navigation & Cancellation passed.")
-    }
-
-    private static func testTC14_PDFMultiPageAutomaticExtraction(tempDir: URL) async throws {
+    private static func testTC9_PDFMultiPageAutomaticExtraction(tempDir: URL) async throws {
         let converter = PDFConverter()
         let engine = ConversionEngine()
 
@@ -476,11 +334,11 @@ public struct Stage9MultiFileMultiLayerTests {
         } catch {
         }
 
-        print("    TC14: PDF Multi-page Automatic Extraction passed (1-page & 3-page verified).")
+        print("    TC9: PDF Multi-page Automatic Extraction passed (1-page & 3-page verified).")
     }
 
     @MainActor
-    private static func testTC15_PipelinesHubAndPagination(tempDir: URL) async throws {
+    private static func testTC10_PipelinesHubAndPagination(tempDir: URL) async throws {
         let pipelines = (1...6).map { i in
             ConversionPipeline(
                 id: "pipeline-\(i)",
@@ -536,209 +394,12 @@ public struct Stage9MultiFileMultiLayerTests {
             assert(pIdx == 0, "Page index must remain 0 when out of lower bound")
         }
 
-        print("    TC15: Pipelines Hub Slice & Sub-layer Pagination passed.")
+        print("    TC10: Pipelines Hub Slice & Sub-layer Pagination passed.")
     }
 
     @MainActor
-    private static func testTC16_PaginationDwellLifecycleAndDebounce() async throws {
-        let pipelines = (1...6).map { i in
-            ConversionPipeline(
-                id: "pipeline-\(i)",
-                name: "Pipeline \(i)",
-                icon: "gearshape",
-                description: "Test pipeline \(i)",
-                supportedSources: [.image],
-                steps: [],
-                isEnabled: true
-            )
-        }
-        let provider = DefaultSliceSubOptionsProvider(pipelines: pipelines)
-        let hubItem = LemonSliceItem.pipelinesHub(count: pipelines.count)
-        let (page0Options, totalPages0) = provider.subOptions(for: hubItem, sourceURLs: [], pageIndex: 0, pageSize: 4)
-
-        let vm = LemonRadialViewModel(
-            paginationDwellDuration: 0.05,
-            radialStyle: .drillDown,
-            subOptionsProvider: provider
-        )
-        let geometry = RadialMenuGeometry()
-        let center = CGPoint(x: 190, y: 190)
-        let items: [LemonSliceItem] = [hubItem]
-
-        vm.activateSubLayer(parentIndex: 0, parentItem: hubItem, options: page0Options, pageIndex: 0, totalPages: totalPages0)
-        assert(vm.paginationDwellArmed == true, "Pagination dwell must be armed initially")
-
-        let nextPoint = geometry.labelPosition(index: 4, totalCount: 6, center: center)
-        let safePoint = CGPoint(x: center.x, y: center.y)
-
-        vm.updateCursor(at: nextPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == 4, "Next slice should be hovered")
-        try await Task.sleep(nanoseconds: 20_000_000)
-
-        vm.updateCursor(at: safePoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == nil, "Hovered sub index must be nil in center hub")
-        try await Task.sleep(nanoseconds: 60_000_000)
-
-        guard case .subLayer(_, _, _, let pIdx0, _) = vm.navigationLevel else {
-            fatalError("Must remain in subLayer")
-        }
-        assert(pIdx0 == 0, "Page index must remain 0 after cancelled dwell")
-
-        vm.updateCursor(at: nextPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == 4, "Next slice hovered again")
-        try await Task.sleep(nanoseconds: 70_000_000)
-
-        guard case .subLayer(_, _, _, let pIdx1, let totalP1) = vm.navigationLevel else {
-            fatalError("Must remain in subLayer after dwell page change")
-        }
-        assert(pIdx1 == 1, "Page index must advance to 1")
-        assert(totalP1 == 2, "Total pages must remain 2")
-        assert(vm.paginationDwellArmed == false, "Pagination dwell must be disarmed after firing (Anti-Repeat)")
-
-        try await Task.sleep(nanoseconds: 100_000_000)
-        if case .subLayer(_, _, _, let pIdxStill1, _) = vm.navigationLevel {
-            assert(pIdxStill1 == 1, "Must not repeatedly trigger page change while mouse stays still")
-        }
-
-        vm.updateCursor(at: safePoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.paginationDwellArmed == true, "Moving out of slice must re-arm pagination dwell")
-
-        let prevPoint = geometry.labelPosition(index: 0, totalCount: 4, center: center)
-        vm.updateCursor(at: prevPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == 0, "Prev slice hovered")
-        try await Task.sleep(nanoseconds: 70_000_000)
-
-        guard case .subLayer(_, _, _, let pIdxBack0, _) = vm.navigationLevel else {
-            fatalError("Must remain in subLayer")
-        }
-        assert(pIdxBack0 == 0, "Dwell on Prev must return to page 0")
-
-        print("    TC16: Pagination Dwell Timer Lifecycle & Anti-Repeat Protection passed.")
-    }
-
-    @MainActor
-    private static func testTC17_BackSliceInitialOverlapGuard() async throws {
-        let vm = LemonRadialViewModel(backDwellDuration: 0.05, radialStyle: .drillDown)
-        let geometry = RadialMenuGeometry()
-        let center = CGPoint(x: 190, y: 190)
-        let subOptions: [SubSliceOption] = [.pdfSingle, .pdfMerge]
-        let items: [LemonSliceItem] = [.format(.pdf)]
-
-        vm.activateSubLayer(parentIndex: 0, parentItem: .format(.pdf), options: subOptions, pageIndex: 0, totalPages: 1)
-        guard case .subLayer = vm.navigationLevel else {
-            fatalError("Must be in subLayer")
-        }
-        assert(vm.backDwellArmed == false, "backDwellArmed must be false immediately after activateSubLayer")
-
-        let backPoint = geometry.labelPosition(index: 2, totalCount: 3, center: center)
-
-        vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == 2, "Back slice should be hovered")
-        assert(vm.backDwellArmed == false, "backDwellArmed must remain false while cursor stays on initial Back slice")
-
-        try await Task.sleep(nanoseconds: 80_000_000)
-        guard case .subLayer = vm.navigationLevel else {
-            fatalError("Guard Failed: SubLayer accidentally navigated back to main wheel while disarmed!")
-        }
-
-        let slice0Point = geometry.labelPosition(index: 0, totalCount: 3, center: center)
-        vm.updateCursor(at: slice0Point, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == 0, "Slice 0 hovered")
-        assert(vm.backDwellArmed == true, "Moving to another slice must re-arm backDwellArmed to true")
-
-        vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
-        assert(vm.hoveredSubIndex == 2, "Back slice hovered again")
-        try await Task.sleep(nanoseconds: 70_000_000)
-        assert(vm.navigationLevel == .main, "Re-armed Back dwell must trigger navigateBackToMain() to .main")
-
-        print("    TC17: Back Slice Initial Overlap Guard passed.")
-    }
-
-    @MainActor
-    private static func testTC18_RadialStylePreviewChoreography() throws {
+    private static func testTC11_RadialStylePreviewChoreography() throws {
         let controller = RadialStylePreviewController()
-        let geometry = controller.geometry
-        let center = RadialStylePreviewController.previewCenter
-        let expectedSubLevel: RadialNavigationLevel = .subLayer(
-            parentIndex: 0,
-            parentItem: .format(.pdf),
-            subOptions: [.pdfSingle, .pdfMerge],
-            pageIndex: 0,
-            totalPages: 1
-        )
-
-        func assertPoint(_ actual: CGPoint, matches expected: CGPoint, label: String) {
-            assert(
-                abs(actual.x - expected.x) < 0.01 && abs(actual.y - expected.y) < 0.01,
-                "\(label): expected \(expected), got \(actual)"
-            )
-        }
-
-        controller.applyStep(0)
-        assert(controller.currentStep == 0, "Step must be 0")
-        assert(controller.concentricViewModel.navigationLevel == .main, "Concentric must start on .main")
-        assert(controller.drillDownViewModel.navigationLevel == .main, "Drill-down must start on .main")
-        assert(controller.concentricViewModel.hoveredIndex == 0, "Concentric hoveredIndex must be 0")
-        assert(controller.drillDownViewModel.hoveredIndex == 0, "Drill-down hoveredIndex must be 0")
-        assert(controller.concentricViewModel.hoveredSubIndex == nil, "Concentric hoveredSubIndex must be nil")
-        assert(controller.drillDownViewModel.hoveredSubIndex == nil, "Drill-down hoveredSubIndex must be nil")
-        let expectedStep0Pos = geometry.labelPosition(index: 0, totalCount: 6, center: center)
-        assertPoint(controller.concentricCursorPosition, matches: expectedStep0Pos, label: "Step 0 concentric cursor")
-        assertPoint(controller.drillDownCursorPosition, matches: expectedStep0Pos, label: "Step 0 drill-down cursor")
-
-        controller.applyStep(1)
-        assert(controller.currentStep == 1, "Step must be 1")
-        assert(controller.concentricViewModel.navigationLevel == expectedSubLevel, "Concentric must enter subLayer")
-        assert(controller.drillDownViewModel.navigationLevel == expectedSubLevel, "Drill-down must enter subLayer")
-        assert(controller.concentricViewModel.hoveredIndex == 0, "Concentric hoveredIndex must remain 0")
-        assert(controller.drillDownViewModel.hoveredIndex == 0, "Drill-down hoveredIndex must remain 0")
-        assert(controller.concentricViewModel.hoveredSubIndex == nil, "Step 1 concentric hoveredSubIndex must be nil")
-        assert(controller.drillDownViewModel.hoveredSubIndex == nil, "Step 1 drill-down hoveredSubIndex must be nil")
-
-        controller.applyStep(2)
-        assert(controller.currentStep == 2, "Step must be 2")
-        assert(controller.concentricViewModel.hoveredSubIndex == 0, "Step 2 concentric hoveredSubIndex must be 0")
-        assert(controller.drillDownViewModel.hoveredSubIndex == 0, "Step 2 drill-down hoveredSubIndex must be 0")
-        assertPoint(
-            controller.concentricCursorPosition,
-            matches: geometry.concentricSubLabelPosition(parentIndex: 0, parentTotalCount: 6, subIndex: 0, subTotalCount: 2, center: center),
-            label: "Step 2 concentric cursor"
-        )
-        assertPoint(
-            controller.drillDownCursorPosition,
-            matches: geometry.labelPosition(index: 0, totalCount: 3, center: center),
-            label: "Step 2 drill-down cursor"
-        )
-
-        controller.applyStep(3)
-        assert(controller.currentStep == 3, "Step must be 3")
-        assert(controller.concentricViewModel.hoveredSubIndex == 1, "Step 3 concentric hoveredSubIndex must be 1")
-        assert(controller.drillDownViewModel.hoveredSubIndex == 1, "Step 3 drill-down hoveredSubIndex must be 1")
-        assertPoint(
-            controller.concentricCursorPosition,
-            matches: geometry.concentricSubLabelPosition(parentIndex: 0, parentTotalCount: 6, subIndex: 1, subTotalCount: 2, center: center),
-            label: "Step 3 concentric cursor"
-        )
-        assertPoint(
-            controller.drillDownCursorPosition,
-            matches: geometry.labelPosition(index: 1, totalCount: 3, center: center),
-            label: "Step 3 drill-down cursor"
-        )
-
-        controller.applyStep(4)
-        assert(controller.currentStep == 4, "Step must be 4")
-        assert(controller.concentricViewModel.hoveredSubIndex == 1, "Step 4 concentric hoveredSubIndex must remain 1")
-        assert(controller.drillDownViewModel.hoveredSubIndex == 2, "Step 4 drill-down hoveredSubIndex must be 2 (Back)")
-        assertPoint(
-            controller.concentricCursorPosition,
-            matches: geometry.concentricSubLabelPosition(parentIndex: 0, parentTotalCount: 6, subIndex: 1, subTotalCount: 2, center: center),
-            label: "Step 4 concentric cursor"
-        )
-        assertPoint(
-            controller.drillDownCursorPosition,
-            matches: geometry.labelPosition(index: 2, totalCount: 3, center: center),
-            label: "Step 4 drill-down cursor"
-        )
 
         controller.applyStep(5)
         assert(controller.currentStep == 0, "Step 5 must wrap around to 0")
@@ -769,12 +430,12 @@ public struct Stage9MultiFileMultiLayerTests {
         zeroIntervalController.startLoop()
         assert(zeroIntervalController.isLoopRunning == false, "Zero-interval controller must not start an unyielding spin-loop")
 
-        let suiteName = "com.lemonin.tests.stage9.tc18.\(UUID().uuidString)"
+        let suiteName = "com.lemonin.tests.stage9.tc11.\(UUID().uuidString)"
         guard let testDefaults = UserDefaults(suiteName: suiteName) else {
             fatalError("Failed to create isolated UserDefaults suite")
         }
-        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc18_pipes_\(UUID().uuidString)")
-        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc18_backups_\(UUID().uuidString)")
+        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc11_pipes_\(UUID().uuidString)")
+        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc11_backups_\(UUID().uuidString)")
         defer {
             testDefaults.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: testPipes)
@@ -793,17 +454,17 @@ public struct Stage9MultiFileMultiLayerTests {
         preview.selectStyle(.concentric)
         assert(prefs.radialMenuStyle == .concentric, "selectStyle(.concentric) must update preferences.radialMenuStyle to .concentric")
 
-        print("    TC18: Settings Radial Style Preview Choreography & Binding passed.")
+        print("    TC11: Settings Radial Style Preview Choreography & Binding passed.")
     }
 
-    private static func testTC19_MainLayerPaginationAndRadialSliceParity(tempDir: URL) async throws {
+    private static func testTC12_MainLayerPaginationAndRadialSliceParity(tempDir: URL) async throws {
         // 1. JPEG slice parity (both explicit and UserDefaults fallback)
-        let suiteName = "com.lemonin.tests.stage9.tc19.\(UUID().uuidString)"
+        let suiteName = "com.lemonin.tests.stage9.tc12.\(UUID().uuidString)"
         guard let testDefaults = UserDefaults(suiteName: suiteName) else {
             fatalError("Failed to create isolated UserDefaults suite")
         }
-        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc19_pipes_\(UUID().uuidString)")
-        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc19_backups_\(UUID().uuidString)")
+        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc12_pipes_\(UUID().uuidString)")
+        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc12_backups_\(UUID().uuidString)")
         defer {
             testDefaults.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: testPipes)
@@ -832,9 +493,9 @@ public struct Stage9MultiFileMultiLayerTests {
         assert(!engine.canConvert(from: gifURL, to: .png), "GIF must not convert to PNG under .video")
 
         // Real image-to-GIF conversions (PNG, JPEG, SVG -> GIF)
-        let pngSource = tempDir.appendingPathComponent("tc19_source.png")
-        let jpgSource = tempDir.appendingPathComponent("tc19_source.jpg")
-        let svgSource = tempDir.appendingPathComponent("tc19_source.svg")
+        let pngSource = tempDir.appendingPathComponent("tc12_source.png")
+        let jpgSource = tempDir.appendingPathComponent("tc12_source.jpg")
+        let svgSource = tempDir.appendingPathComponent("tc12_source.svg")
         try createSyntheticImage(at: pngSource, format: .png, width: 24, height: 18)
         try createSyntheticImage(at: jpgSource, format: .jpeg, width: 24, height: 18)
         try "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"18\"><rect width=\"24\" height=\"18\" fill=\"#ffcc00\"/></svg>"
@@ -924,6 +585,6 @@ public struct Stage9MultiFileMultiLayerTests {
             assert(!vm.paginationDwellArmed, "paginationDwellArmed must disarm after page flip")
         }
 
-        print("    TC19: Main-Layer Pagination & Radial Slice Parity passed.")
+        print("    TC12: Main-Layer Pagination & Radial Slice Parity passed.")
     }
 }

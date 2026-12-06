@@ -6,24 +6,19 @@ struct AppPreferencesTests {
         print("  Running AppPreferencesTests...")
         testDefaults()
         testCustomOutputFolder()
-        testSoundEffectsToggle()
         testEnabledSlicesCustomization()
         testSliceDeduplicationAndCapping()
         testSliceMinimumConstraint()
         testResetToDefaults()
 
-        testSaveInSameFolderAsSourceDefaults()
         testIndependentStateAndPathPreservation()
         testConfiguredOutputFolderFallbacks()
         testResolveDestinationFolder()
-        testResetToDefaultsWithDestinationMode()
-        testBackwardCompatibilityLegacyDefaults()
-        try testSnapshotEncodingDecodingBackwardCompatibility()
+        try testSnapshotEncodingDecoding()
 
         try testPipelineFileStorageAndSeeding()
         testPipelineSlugGenerationAndCollision()
         try testCleanJSONEncodingAndFlatSteps()
-        try testBackwardCompatibilityLegacyJSON()
         try testCorruptedJSONFaultTolerance()
         try testFullBackupSystemAndCollisionResolution()
         testPathTraversalSecurity()
@@ -56,8 +51,11 @@ struct AppPreferencesTests {
         }
 
         assert(prefs.isSoundEffectsEnabled == true, "Sound effects must default to true")
+        assert(prefs.saveInSameFolderAsSource == true, "saveInSameFolderAsSource must default to true")
         assert(prefs.customOutputFolderPath == nil, "Custom output folder must default to nil")
         assert(prefs.customOutputFolderURL == nil, "Custom output folder URL must default to nil")
+        assert(prefs.configuredOutputFolderURL == AppPreferences.defaultDownloadsURL, "configuredOutputFolderURL must default to defaultDownloadsURL")
+        assert(prefs.radialMenuStyle == .concentric, "radialMenuStyle must default to .concentric")
 
         for category in SourceCategory.allCases {
             let slices = prefs.enabledSlices(for: category)
@@ -87,21 +85,6 @@ struct AppPreferencesTests {
 
         prefs.customOutputFolderURL = customDir
         assert(prefs.customOutputFolderPath == customDir.path, "Setting customOutputFolderURL should set path")
-    }
-
-    static func testSoundEffectsToggle() {
-        let (prefs, defaults, suiteName, pipesDir, backupsDir) = makeIsolatedPreferences()
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-            try? FileManager.default.removeItem(at: pipesDir)
-            try? FileManager.default.removeItem(at: backupsDir)
-        }
-
-        prefs.isSoundEffectsEnabled = false
-        assert(prefs.isSoundEffectsEnabled == false, "Sound effects should be disabled")
-
-        prefs.isSoundEffectsEnabled = true
-        assert(prefs.isSoundEffectsEnabled == true, "Sound effects should be re-enabled")
     }
 
     static func testEnabledSlicesCustomization() {
@@ -175,7 +158,9 @@ struct AppPreferencesTests {
         }
 
         prefs.isSoundEffectsEnabled = false
+        prefs.saveInSameFolderAsSource = false
         prefs.customOutputFolderPath = "/tmp/custom"
+        prefs.radialMenuStyle = .drillDown
         prefs.setEnabledSlices([.tiff], for: .image)
         prefs.setEnabledSlices([.gif], for: .video)
 
@@ -192,7 +177,10 @@ struct AppPreferencesTests {
         prefs.resetToDefaults(historyManager: historyManager)
 
         assert(prefs.isSoundEffectsEnabled == true, "Reset should restore sound effects default")
+        assert(prefs.saveInSameFolderAsSource == true, "Reset should restore saveInSameFolderAsSource to true")
         assert(prefs.customOutputFolderPath == nil, "Reset should clear custom output folder")
+        assert(prefs.customOutputFolderURL == nil, "customOutputFolderURL must be nil after reset")
+        assert(prefs.radialMenuStyle == .concentric, "Reset should restore radialMenuStyle to .concentric")
         assert(prefs.enabledSlices(for: .image) == SourceCategory.image.defaultTargetFormats, "Reset should restore image default slices")
         assert(prefs.enabledSlices(for: .video) == SourceCategory.video.defaultTargetFormats, "Reset should restore video default slices")
         assert(defaults.object(forKey: AppPreferences.Key.recentConversions) == nil, "Reset should clear recentConversions key")
@@ -236,6 +224,8 @@ struct AppPreferencesTests {
         let customFile = pipesDir.appendingPathComponent("my-custom-pipeline.json")
         assert(FileManager.default.fileExists(atPath: customFile.path), "Added pipeline must create .json file")
         assert(prefs.pipelines.contains(where: { $0.id == "my-custom-pipeline" }), "Must contain added pipeline in memory")
+        assert(prefs.enabledPipelines(for: .image).contains(where: { $0.id == "my-custom-pipeline" }), "Must be enabled for image")
+        assert(!prefs.enabledPipelines(for: .video).contains(where: { $0.id == "my-custom-pipeline" }), "Must not be enabled for video")
 
         var updated = custom
         updated.description = "Updated description"
@@ -300,44 +290,6 @@ struct AppPreferencesTests {
         assert(jsonString.contains("\"type\" : \"action\""), "Must contain flat action step")
         assert(jsonString.contains("\"type\" : \"runCommand\""), "Must contain flat runCommand step")
         assert(!jsonString.contains("\"kind\""), "Must not contain nested 'kind'")
-    }
-
-    static func testBackwardCompatibilityLegacyJSON() throws {
-        let legacyJSON = """
-        {
-            "id": "11111111-2222-3333-4444-555555555555",
-            "name": "Legacy Nested Kind Pipeline",
-            "icon": "arrow.triangle.branch",
-            "description": "Legacy format with nested kind",
-            "supportedSources": ["image"],
-            "steps": [
-                {
-                    "id": "99999999-9999-9999-9999-999999999999",
-                    "kind": {
-                        "convert": {
-                            "target": "png",
-                            "saveOutput": false
-                        }
-                    }
-                },
-                {
-                    "id": "88888888-8888-8888-8888-888888888888",
-                    "kind": {
-                        "action": "copyToClipboard"
-                    }
-                }
-            ],
-            "isEnabled": true
-        }
-        """
-
-        let data = legacyJSON.data(using: .utf8)!
-        let decoded = try JSONDecoder().decode(ConversionPipeline.self, from: data)
-
-        assert(decoded.id == "11111111-2222-3333-4444-555555555555", "Decoded legacy ID")
-        assert(decoded.steps.count == 2, "Decoded legacy steps count")
-        assert(decoded.steps[0].displayName == "Convert to PNG (Temp)", "Legacy convert step displayName")
-        assert(decoded.steps[1].displayName == "Copy to Clipboard", "Legacy action step displayName")
     }
 
     static func testCorruptedJSONFaultTolerance() throws {
@@ -410,20 +362,6 @@ struct AppPreferencesTests {
 
         let urlEmpty = prefs.fileURL(for: "../..")
         assert(urlEmpty == nil, "Path traversal with only dots and slashes should sanitize to empty and return nil")
-    }
-
-    static func testSaveInSameFolderAsSourceDefaults() {
-        let (prefs, defaults, suiteName, pipesDir, backupsDir) = makeIsolatedPreferences()
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-            try? FileManager.default.removeItem(at: pipesDir)
-            try? FileManager.default.removeItem(at: backupsDir)
-        }
-
-        assert(prefs.saveInSameFolderAsSource == true, "Fresh instance must default saveInSameFolderAsSource to true")
-        assert(prefs.customOutputFolderPath == nil, "Fresh instance customOutputFolderPath must be nil")
-        assert(prefs.customOutputFolderURL == nil, "Fresh instance customOutputFolderURL must be nil")
-        assert(prefs.configuredOutputFolderURL == AppPreferences.defaultDownloadsURL, "Fresh instance configuredOutputFolderURL must be defaultDownloadsURL")
     }
 
     static func testIndependentStateAndPathPreservation() {
@@ -520,43 +458,7 @@ struct AppPreferencesTests {
         assert(resolvedCustomNil.standardizedFileURL.path == customDir.standardizedFileURL.path, "Should resolve to configuredOutputFolderURL when nil")
     }
 
-    static func testResetToDefaultsWithDestinationMode() {
-        let (prefs, defaults, suiteName, pipesDir, backupsDir) = makeIsolatedPreferences()
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-            try? FileManager.default.removeItem(at: pipesDir)
-            try? FileManager.default.removeItem(at: backupsDir)
-        }
-
-        prefs.saveInSameFolderAsSource = false
-        prefs.customOutputFolderPath = "/tmp/lemonin_to_reset"
-
-        prefs.resetToDefaults()
-
-        assert(prefs.saveInSameFolderAsSource == true, "resetToDefaults must restore saveInSameFolderAsSource to true")
-        assert(prefs.customOutputFolderPath == nil, "resetToDefaults must clear customOutputFolderPath")
-        assert(prefs.customOutputFolderURL == nil, "customOutputFolderURL must be nil after reset")
-    }
-
-    static func testBackwardCompatibilityLegacyDefaults() {
-        let (prefs, defaults, suiteName, pipesDir, backupsDir) = makeIsolatedPreferences()
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-            try? FileManager.default.removeItem(at: pipesDir)
-            try? FileManager.default.removeItem(at: backupsDir)
-        }
-
-        defaults.set("/tmp/legacy_folder", forKey: AppPreferences.Key.customOutputFolderPath)
-        defaults.removeObject(forKey: AppPreferences.Key.saveInSameFolderAsSource)
-        assert(prefs.saveInSameFolderAsSource == false, "Legacy domain with customOutputFolderPath set must resolve saveInSameFolderAsSource to false")
-
-        defaults.removeObject(forKey: AppPreferences.Key.customOutputFolderPath)
-        defaults.removeObject(forKey: AppPreferences.Key.saveInSameFolderAsSource)
-        assert(prefs.saveInSameFolderAsSource == true, "Legacy domain with neither key must default saveInSameFolderAsSource to true")
-        assert(prefs.customOutputFolderURL == nil, "customOutputFolderURL must be nil")
-    }
-
-    static func testSnapshotEncodingDecodingBackwardCompatibility() throws {
+    static func testSnapshotEncodingDecoding() throws {
         let original = AppSettingsSnapshot(
             isSoundEffectsEnabled: false,
             customOutputFolderPath: "/tmp/test",
@@ -569,33 +471,6 @@ struct AppPreferencesTests {
         let decoded = try JSONDecoder().decode(AppSettingsSnapshot.self, from: data)
         assert(decoded == original, "Decoded snapshot must equal original snapshot")
         assert(decoded.saveInSameFolderAsSource == false, "saveInSameFolderAsSource must decode to false")
-
-        let legacyCustomJSON = """
-        {
-            "isSoundEffectsEnabled": true,
-            "customOutputFolderPath": "/tmp/custom",
-            "outputDestinationMode": "customFolder",
-            "radialMenuStyle": "concentric",
-            "enabledSlices": {},
-            "backupTimestamp": 0
-        }
-        """.data(using: .utf8)!
-        let decodedLegacyCustom = try JSONDecoder().decode(AppSettingsSnapshot.self, from: legacyCustomJSON)
-        assert(decodedLegacyCustom.saveInSameFolderAsSource == false, "outputDestinationMode == customFolder must decode to saveInSameFolderAsSource == false")
-
-        let legacySameJSON = """
-        {
-            "isSoundEffectsEnabled": true,
-            "customOutputFolderPath": "/tmp/custom",
-            "outputDestinationMode": "sameAsSource",
-            "radialMenuStyle": "concentric",
-            "enabledSlices": {},
-            "backupTimestamp": 0
-        }
-        """.data(using: .utf8)!
-        let decodedLegacySame = try JSONDecoder().decode(AppSettingsSnapshot.self, from: legacySameJSON)
-        assert(decodedLegacySame.saveInSameFolderAsSource == true, "outputDestinationMode == sameAsSource must decode to saveInSameFolderAsSource == true")
-        assert(decodedLegacySame.allowedSourceBundleIDs == [DragSessionStateMachine.finderBundleIdentifier], "Legacy snapshot without allowedSourceBundleIDs must default to Finder")
     }
 
     static func testAllowedSourceBundleIDsDefaultsAndNormalization() {

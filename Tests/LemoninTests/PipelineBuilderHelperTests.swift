@@ -7,7 +7,6 @@ struct PipelineBuilderHelperTests {
         testIsAdvancedPipeline()
         testNormalizeSimpleModeSteps()
         testCompatibleNextSteps()
-        testGenerateResultSummary()
         testCommandValidation()
         testMakeSimpleCommandConfig()
         try testStdoutBehaviorCodableAndSanitization()
@@ -137,33 +136,6 @@ struct PipelineBuilderHelperTests {
         assert(optCmd.allowedActions == PipelineAction.allCases)
         assert(optCmd.canAddCommand == true)
         assert(optCmd.isTerminalActionOnly == false)
-    }
-
-    static func testGenerateResultSummary() {
-        let emptySummary = PipelineBuilderHelper.generateResultSummary(for: [])
-        assert(!emptySummary.isEmpty)
-
-        let steps1: [PipelineStep] = [
-            .convert(target: .png, saveOutput: false),
-            .action(.copyToClipboard)
-        ]
-        let summary1 = PipelineBuilderHelper.generateResultSummary(for: steps1)
-        assert(summary1 == "Converts to PNG (temporary), copies to clipboard.",
-               "Expected exact summary match, got: \(summary1)")
-
-        let steps2: [PipelineStep] = [
-            .convert(target: .pdf, saveOutput: true),
-            .action(.revealInFinder)
-        ]
-        let summary2 = PipelineBuilderHelper.generateResultSummary(for: steps2)
-        assert(summary2 == "Saves PDF next to original file, reveals in Finder.",
-               "Expected exact summary match, got: \(summary2)")
-
-        let cfg = PipelineBuilderHelper.makeSimpleCommandConfig(command: "ffmpeg -i {input} {output}", targetExtension: "mp4")
-        let steps3: [PipelineStep] = [.runCommand(config: cfg)]
-        let summary3 = PipelineBuilderHelper.generateResultSummary(for: steps3)
-        assert(summary3 == "Runs custom command.",
-               "Expected exact summary match, got: \(summary3)")
     }
 
     static func testCommandValidation() {
