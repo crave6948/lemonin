@@ -11,7 +11,7 @@ import LemoninApp
 public struct Stage9MultiFileMultiLayerTests {
 
     public static func runAll() async throws {
-        print("  Running Stage9MultiFileMultiLayerTests (TC1–TC18)...")
+        print("  Running Stage9MultiFileMultiLayerTests (TC1–TC12)...")
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_stage9_\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -25,12 +25,12 @@ public struct Stage9MultiFileMultiLayerTests {
         try testTC4_FileNamingCombinedSuffix(tempDir: tempDir)
         try testTC5_RadialMenuGeometryMultiLayer()
         try testTC6_DefaultSliceSubOptionsProvider()
-        try await testTC8_ConcentricStyleAInteractionFlow()
-        try testTC12_Swift6ConcurrencyAndSendable()
-        try await testTC14_PDFMultiPageAutomaticExtraction(tempDir: tempDir)
-        try await testTC15_PipelinesHubAndPagination(tempDir: tempDir)
-        try await testTC18_RadialStylePreviewChoreography()
-        try await testTC19_MainLayerPaginationAndRadialSliceParity(tempDir: tempDir)
+        try await testTC7_ConcentricStyleAInteractionFlow()
+        try testTC8_Swift6ConcurrencyAndSendable()
+        try await testTC9_PDFMultiPageAutomaticExtraction(tempDir: tempDir)
+        try await testTC10_PipelinesHubAndPagination(tempDir: tempDir)
+        try await testTC11_RadialStylePreviewChoreography()
+        try await testTC12_MainLayerPaginationAndRadialSliceParity(tempDir: tempDir)
 
         print("  ✔ Stage9MultiFileMultiLayerTests passed (12/12 test cases).")
     }
@@ -254,7 +254,7 @@ public struct Stage9MultiFileMultiLayerTests {
     }
 
     @MainActor
-    private static func testTC8_ConcentricStyleAInteractionFlow() async throws {
+    private static func testTC7_ConcentricStyleAInteractionFlow() async throws {
         let vm = LemonRadialViewModel(radialStyle: .concentric)
         let geometry = RadialMenuGeometry()
         let items: [LemonSliceItem] = [.format(.pdf), .format(.png), .format(.jpeg), .format(.webp)]
@@ -272,10 +272,10 @@ public struct Stage9MultiFileMultiLayerTests {
         let innerOtherPoint = CGPoint(x: center.x, y: center.y + 70.0)
         vm.updateCursor(at: innerOtherPoint, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
         assert(vm.navigationLevel == .main, "Should reset back to .main level when moving to another inner slice")
-        print("    TC8: Concentric Style A Interaction Flow passed.")
+        print("    TC7: Concentric Style A Interaction Flow passed.")
     }
 
-    private static func testTC12_Swift6ConcurrencyAndSendable() throws {
+    private static func testTC8_Swift6ConcurrencyAndSendable() throws {
         func verifySendable<T: Sendable>(_ value: T) {}
 
         let style: RadialMenuStyle = .concentric
@@ -290,10 +290,10 @@ public struct Stage9MultiFileMultiLayerTests {
         verifySendable(provider)
         verifySendable(level)
 
-        print("    TC12: Swift 6 Concurrency & Sendable Verification passed.")
+        print("    TC8: Swift 6 Concurrency & Sendable Verification passed.")
     }
 
-    private static func testTC14_PDFMultiPageAutomaticExtraction(tempDir: URL) async throws {
+    private static func testTC9_PDFMultiPageAutomaticExtraction(tempDir: URL) async throws {
         let converter = PDFConverter()
         let engine = ConversionEngine()
 
@@ -334,11 +334,11 @@ public struct Stage9MultiFileMultiLayerTests {
         } catch {
         }
 
-        print("    TC14: PDF Multi-page Automatic Extraction passed (1-page & 3-page verified).")
+        print("    TC9: PDF Multi-page Automatic Extraction passed (1-page & 3-page verified).")
     }
 
     @MainActor
-    private static func testTC15_PipelinesHubAndPagination(tempDir: URL) async throws {
+    private static func testTC10_PipelinesHubAndPagination(tempDir: URL) async throws {
         let pipelines = (1...6).map { i in
             ConversionPipeline(
                 id: "pipeline-\(i)",
@@ -394,11 +394,11 @@ public struct Stage9MultiFileMultiLayerTests {
             assert(pIdx == 0, "Page index must remain 0 when out of lower bound")
         }
 
-        print("    TC15: Pipelines Hub Slice & Sub-layer Pagination passed.")
+        print("    TC10: Pipelines Hub Slice & Sub-layer Pagination passed.")
     }
 
     @MainActor
-    private static func testTC18_RadialStylePreviewChoreography() throws {
+    private static func testTC11_RadialStylePreviewChoreography() throws {
         let controller = RadialStylePreviewController()
 
         controller.applyStep(5)
@@ -430,12 +430,12 @@ public struct Stage9MultiFileMultiLayerTests {
         zeroIntervalController.startLoop()
         assert(zeroIntervalController.isLoopRunning == false, "Zero-interval controller must not start an unyielding spin-loop")
 
-        let suiteName = "com.lemonin.tests.stage9.tc18.\(UUID().uuidString)"
+        let suiteName = "com.lemonin.tests.stage9.tc11.\(UUID().uuidString)"
         guard let testDefaults = UserDefaults(suiteName: suiteName) else {
             fatalError("Failed to create isolated UserDefaults suite")
         }
-        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc18_pipes_\(UUID().uuidString)")
-        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc18_backups_\(UUID().uuidString)")
+        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc11_pipes_\(UUID().uuidString)")
+        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc11_backups_\(UUID().uuidString)")
         defer {
             testDefaults.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: testPipes)
@@ -454,17 +454,17 @@ public struct Stage9MultiFileMultiLayerTests {
         preview.selectStyle(.concentric)
         assert(prefs.radialMenuStyle == .concentric, "selectStyle(.concentric) must update preferences.radialMenuStyle to .concentric")
 
-        print("    TC18: Settings Radial Style Preview Choreography & Binding passed.")
+        print("    TC11: Settings Radial Style Preview Choreography & Binding passed.")
     }
 
-    private static func testTC19_MainLayerPaginationAndRadialSliceParity(tempDir: URL) async throws {
+    private static func testTC12_MainLayerPaginationAndRadialSliceParity(tempDir: URL) async throws {
         // 1. JPEG slice parity (both explicit and UserDefaults fallback)
-        let suiteName = "com.lemonin.tests.stage9.tc19.\(UUID().uuidString)"
+        let suiteName = "com.lemonin.tests.stage9.tc12.\(UUID().uuidString)"
         guard let testDefaults = UserDefaults(suiteName: suiteName) else {
             fatalError("Failed to create isolated UserDefaults suite")
         }
-        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc19_pipes_\(UUID().uuidString)")
-        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc19_backups_\(UUID().uuidString)")
+        let testPipes = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc12_pipes_\(UUID().uuidString)")
+        let testBackups = FileManager.default.temporaryDirectory.appendingPathComponent("stage9_tc12_backups_\(UUID().uuidString)")
         defer {
             testDefaults.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: testPipes)
@@ -493,9 +493,9 @@ public struct Stage9MultiFileMultiLayerTests {
         assert(!engine.canConvert(from: gifURL, to: .png), "GIF must not convert to PNG under .video")
 
         // Real image-to-GIF conversions (PNG, JPEG, SVG -> GIF)
-        let pngSource = tempDir.appendingPathComponent("tc19_source.png")
-        let jpgSource = tempDir.appendingPathComponent("tc19_source.jpg")
-        let svgSource = tempDir.appendingPathComponent("tc19_source.svg")
+        let pngSource = tempDir.appendingPathComponent("tc12_source.png")
+        let jpgSource = tempDir.appendingPathComponent("tc12_source.jpg")
+        let svgSource = tempDir.appendingPathComponent("tc12_source.svg")
         try createSyntheticImage(at: pngSource, format: .png, width: 24, height: 18)
         try createSyntheticImage(at: jpgSource, format: .jpeg, width: 24, height: 18)
         try "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"18\"><rect width=\"24\" height=\"18\" fill=\"#ffcc00\"/></svg>"
@@ -585,6 +585,6 @@ public struct Stage9MultiFileMultiLayerTests {
             assert(!vm.paginationDwellArmed, "paginationDwellArmed must disarm after page flip")
         }
 
-        print("    TC19: Main-Layer Pagination & Radial Slice Parity passed.")
+        print("    TC12: Main-Layer Pagination & Radial Slice Parity passed.")
     }
 }

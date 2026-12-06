@@ -24,23 +24,23 @@ struct PipelineEngineTests {
         try await testTC3_IntermediateFileCleanupOnFailure(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC4_EmptyPipelineValidation(sourceURL: sourcePNG)
         try await testTC5_MissingSourceFile()
-        try await testTC7_MockClipboardErrorHandling(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC8_ActionRevealInFinderAndDefaultApp(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC9_DefaultDestinationFolderPreservation(sourceURL: sourcePNG)
-        try await testTC10_CancellationHandling(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC12_MultipleSequentialConversionsChaining(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC13_PlaceholderParsingAndSubstitution(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC13b_SpacesInFileNameAndPathEscaping(tempDir: tempDir)
-        try await testTC14_ShellInterpreterExecution(sourceURL: sourcePNG, tempDir: tempDir)
-        try testTC15_EnvironmentPATHAutoInjection()
-        try testTC15a_EnvironmentUTF8LocaleDefaults()
-        try await testTC15b_PipeBufferDeadlockPrevention(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC16_NonZeroExitCodeErrorHandling(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC17_OnErrorCommandTriggeringOnFailure(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC18_DirectOutputMode(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC18b_DirectOutputMissingFileDetection(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC18c_DirectOutputMissingExpectedPathValidation(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC20_ProcessCancellationSafety(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC6_MockClipboardErrorHandling(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC7_ActionRevealInFinderAndDefaultApp(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC8_DefaultDestinationFolderPreservation(sourceURL: sourcePNG)
+        try await testTC9_CancellationHandling(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC10_MultipleSequentialConversionsChaining(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC11_PlaceholderParsingAndSubstitution(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC12_SpacesInFileNameAndPathEscaping(tempDir: tempDir)
+        try await testTC13_ShellInterpreterExecution(sourceURL: sourcePNG, tempDir: tempDir)
+        try testTC14_EnvironmentPATHAutoInjection()
+        try testTC15_EnvironmentUTF8LocaleDefaults()
+        try await testTC16_PipeBufferDeadlockPrevention(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC17_NonZeroExitCodeErrorHandling(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC18_OnErrorCommandTriggeringOnFailure(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC19_DirectOutputMode(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC20_DirectOutputMissingFileDetection(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC21_DirectOutputMissingExpectedPathValidation(sourceURL: sourcePNG, tempDir: tempDir)
+        try await testTC22_ProcessCancellationSafety(sourceURL: sourcePNG, tempDir: tempDir)
 
         print("  ✔ PipelineEngineTests passed (22/22 test cases).")
     }
@@ -133,7 +133,7 @@ struct PipelineEngineTests {
         }
     }
 
-    static func testTC7_MockClipboardErrorHandling(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC6_MockClipboardErrorHandling(sourceURL: URL, tempDir: URL) async throws {
         let mockClipboard = MockClipboardManager()
         mockClipboard.shouldThrow = true
         let engine = PipelineEngine(clipboardManager: mockClipboard)
@@ -147,17 +147,17 @@ struct PipelineEngineTests {
 
         do {
             _ = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-            fatalError("TC7: Expected to throw clipboard error")
+            fatalError("TC6: Expected to throw clipboard error")
         } catch PipelineError.clipboardOperationFailed(let reason) {
-            assert(reason.contains("Mock clipboard error"), "TC7: Error message contains reason: \(reason)")
+            assert(reason.contains("Mock clipboard error"), "TC6: Error message contains reason: \(reason)")
         } catch PipelineError.stepFailed(_, _, let reason) {
-            assert(reason.contains("Mock clipboard error"), "TC7: Error message contains reason: \(reason)")
+            assert(reason.contains("Mock clipboard error"), "TC6: Error message contains reason: \(reason)")
         } catch {
-            fatalError("TC7: Unexpected error: \(error)")
+            fatalError("TC6: Unexpected error: \(error)")
         }
     }
 
-    static func testTC8_ActionRevealInFinderAndDefaultApp(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC7_ActionRevealInFinderAndDefaultApp(sourceURL: URL, tempDir: URL) async throws {
         let mockWorkspace = await MainActor.run { MockWorkspaceManager() }
         let engine = PipelineEngine(workspaceManager: mockWorkspace)
 
@@ -170,13 +170,13 @@ struct PipelineEngineTests {
             ]
         )
         let result = try await engine.execute(pipeline: persistentPipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-        assert(result.executedStepsCount == 3, "TC8: All 3 steps executed on persistent file")
+        assert(result.executedStepsCount == 3, "TC7: All 3 steps executed on persistent file")
 
         await MainActor.run {
-            assert(mockWorkspace.activateFileViewerCallCount == 1, "TC8: activateFileViewerCallCount must be 1")
-            assert(mockWorkspace.openCallCount == 1, "TC8: openCallCount must be 1")
-            assert(mockWorkspace.revealedURLs.first?.first == result.savedOutputURLs.first, "TC8: revealed URL must match saved output URL")
-            assert(mockWorkspace.openedURLs.first == result.savedOutputURLs.first, "TC8: opened URL must match saved output URL")
+            assert(mockWorkspace.activateFileViewerCallCount == 1, "TC7: activateFileViewerCallCount must be 1")
+            assert(mockWorkspace.openCallCount == 1, "TC7: openCallCount must be 1")
+            assert(mockWorkspace.revealedURLs.first?.first == result.savedOutputURLs.first, "TC7: revealed URL must match saved output URL")
+            assert(mockWorkspace.openedURLs.first == result.savedOutputURLs.first, "TC7: opened URL must match saved output URL")
         }
 
         let ephemeralPipeline = ConversionPipeline(
@@ -188,15 +188,15 @@ struct PipelineEngineTests {
         )
         do {
             _ = try await engine.execute(pipeline: ephemeralPipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-            fatalError("TC8: Ephemeral revealInFinder should fail")
+            fatalError("TC7: Ephemeral revealInFinder should fail")
         } catch PipelineError.actionFailed(let action, _) {
-            assert(action == .revealInFinder, "TC8: Throws actionFailed for revealInFinder")
+            assert(action == .revealInFinder, "TC7: Throws actionFailed for revealInFinder")
         } catch {
-            fatalError("TC8: Unexpected error for ephemeral action: \(error)")
+            fatalError("TC7: Unexpected error for ephemeral action: \(error)")
         }
     }
 
-    static func testTC9_DefaultDestinationFolderPreservation(sourceURL: URL) async throws {
+    static func testTC8_DefaultDestinationFolderPreservation(sourceURL: URL) async throws {
         let engine = ConversionEngine()
 
         let pipeline = ConversionPipeline(
@@ -208,17 +208,17 @@ struct PipelineEngineTests {
 
         let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: nil)
 
-        assert(!result.savedOutputURLs.isEmpty, "TC9: Must have saved output file")
+        assert(!result.savedOutputURLs.isEmpty, "TC8: Must have saved output file")
         let savedFile = result.savedOutputURLs[0]
 
         let sourceDir = sourceURL.deletingLastPathComponent().standardizedFileURL
         let savedDir = savedFile.deletingLastPathComponent().standardizedFileURL
-        assert(sourceDir.path == savedDir.path, "TC9: Saved file must reside in source directory. Source: \(sourceDir.path), Saved: \(savedDir.path)")
+        assert(sourceDir.path == savedDir.path, "TC8: Saved file must reside in source directory. Source: \(sourceDir.path), Saved: \(savedDir.path)")
 
-        assert(FileManager.default.fileExists(atPath: savedFile.path), "TC9: File must remain on disk after pipeline completes")
+        assert(FileManager.default.fileExists(atPath: savedFile.path), "TC8: File must remain on disk after pipeline completes")
     }
 
-    static func testTC10_CancellationHandling(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC9_CancellationHandling(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
 
         let pipeline = ConversionPipeline(
@@ -244,33 +244,33 @@ struct PipelineEngineTests {
         } catch is CancellationError {
             caughtCancelled = true
         } catch {
-            print("  Note: TC10 received error: \(error)")
+            print("  Note: TC9 received error: \(error)")
         }
-        assert(caughtCancelled, "TC10: Expected cancellation to be caught")
+        assert(caughtCancelled, "TC9: Expected cancellation to be caught")
     }
 
-    static func testTC12_MultipleSequentialConversionsChaining(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC10_MultipleSequentialConversionsChaining(sourceURL: URL, tempDir: URL) async throws {
         let mockClipboard = MockClipboardManager()
         let engine = PipelineEngine(clipboardManager: mockClipboard)
 
         let pipeline = ConversionPipeline.webpToPngToJpegToClipboard
         let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
 
-        assert(result.executedStepsCount == 3, "TC12: Expected 3 executed steps, got \(result.executedStepsCount)")
-        assert(result.savedOutputURLs.isEmpty, "TC12: Expected 0 saved output URLs, got \(result.savedOutputURLs.count)")
-        assert(mockClipboard.copyImageCallCount == 1, "TC12: Expected 1 copyImage call, got \(mockClipboard.copyImageCallCount)")
-        assert(mockClipboard.copiedImageRecords.first?.isPersistent == false, "TC12: Image record must be ephemeral (isPersistent == false)")
-        assert(mockClipboard.copiedFileURLs.isEmpty, "TC12: No file URLs should be written to clipboard for ephemeral copy")
+        assert(result.executedStepsCount == 3, "TC10: Expected 3 executed steps, got \(result.executedStepsCount)")
+        assert(result.savedOutputURLs.isEmpty, "TC10: Expected 0 saved output URLs, got \(result.savedOutputURLs.count)")
+        assert(mockClipboard.copyImageCallCount == 1, "TC10: Expected 1 copyImage call, got \(mockClipboard.copyImageCallCount)")
+        assert(mockClipboard.copiedImageRecords.first?.isPersistent == false, "TC10: Image record must be ephemeral (isPersistent == false)")
+        assert(mockClipboard.copiedFileURLs.isEmpty, "TC10: No file URLs should be written to clipboard for ephemeral copy")
 
-        assert(!FileManager.default.fileExists(atPath: result.finalURL.path), "TC12: Ephemeral finalURL must be cleaned up from disk: \(result.finalURL.path)")
+        assert(!FileManager.default.fileExists(atPath: result.finalURL.path), "TC10: Ephemeral finalURL must be cleaned up from disk: \(result.finalURL.path)")
 
         let tempRoot = FileManager.default.temporaryDirectory
         let contents = (try? FileManager.default.contentsOfDirectory(atPath: tempRoot.path)) ?? []
         let lingeringPipelineDirs = contents.filter { $0.hasPrefix("lemonin_pipeline_") }
-        assert(lingeringPipelineDirs.isEmpty, "TC12: Lingering temp directories found after execution: \(lingeringPipelineDirs)")
+        assert(lingeringPipelineDirs.isEmpty, "TC10: Lingering temp directories found after execution: \(lingeringPipelineDirs)")
     }
 
-    static func testTC13_PlaceholderParsingAndSubstitution(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC11_PlaceholderParsingAndSubstitution(sourceURL: URL, tempDir: URL) async throws {
         let outputURL = tempDir.appendingPathComponent("custom_output.webp")
         let template = "echo {input} {output} {filename} {ext} {dir} {arguments}"
         let resolved = resolveCommandPlaceholders(
@@ -286,20 +286,20 @@ struct PipelineEngineTests {
         let expectedExt = shellEscape(sourceURL.pathExtension)
         let expectedDir = shellEscape(sourceURL.deletingLastPathComponent().path)
 
-        assert(resolved.contains(expectedInput), "TC13: Must contain escaped input")
-        assert(resolved.contains(expectedOutput), "TC13: Must contain escaped output")
-        assert(resolved.contains(expectedFilename), "TC13: Must contain escaped filename")
-        assert(resolved.contains(expectedExt), "TC13: Must contain escaped ext")
-        assert(resolved.contains(expectedDir), "TC13: Must contain escaped dir")
-        assert(resolved.contains("--quality 80"), "TC13: Must contain raw arguments")
+        assert(resolved.contains(expectedInput), "TC11: Must contain escaped input")
+        assert(resolved.contains(expectedOutput), "TC11: Must contain escaped output")
+        assert(resolved.contains(expectedFilename), "TC11: Must contain escaped filename")
+        assert(resolved.contains(expectedExt), "TC11: Must contain escaped ext")
+        assert(resolved.contains(expectedDir), "TC11: Must contain escaped dir")
+        assert(resolved.contains("--quality 80"), "TC11: Must contain raw arguments")
 
         let pathTemplate = "{dir}/{filename}_converted.{ext}"
         let resolvedPath = resolvePathPlaceholders(in: pathTemplate, currentURL: sourceURL, outputURL: outputURL)
-        assert(!resolvedPath.contains("'"), "TC13: Raw path placeholder resolver must not contain quotes")
-        assert(resolvedPath == "\(sourceURL.deletingLastPathComponent().path)/\(sourceURL.deletingPathExtension().lastPathComponent)_converted.\(sourceURL.pathExtension)", "TC13: Raw path match")
+        assert(!resolvedPath.contains("'"), "TC11: Raw path placeholder resolver must not contain quotes")
+        assert(resolvedPath == "\(sourceURL.deletingLastPathComponent().path)/\(sourceURL.deletingPathExtension().lastPathComponent)_converted.\(sourceURL.pathExtension)", "TC11: Raw path match")
     }
 
-    static func testTC13b_SpacesInFileNameAndPathEscaping(tempDir: URL) async throws {
+    static func testTC12_SpacesInFileNameAndPathEscaping(tempDir: URL) async throws {
         let subDirWithSpaces = tempDir.appendingPathComponent("Sub Folder With Spaces", isDirectory: true)
         try FileManager.default.createDirectory(at: subDirWithSpaces, withIntermediateDirectories: true)
 
@@ -325,16 +325,16 @@ struct PipelineEngineTests {
         )
 
         let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceWithSpaces, destinationFolder: outDir)
-        assert(result.savedOutputURLs.count == 1, "TC13b: 1 saved output")
+        assert(result.savedOutputURLs.count == 1, "TC12: 1 saved output")
         let savedURL = result.savedOutputURLs[0]
-        assert(savedURL.deletingLastPathComponent().path == outDir.path, "TC13b: Saved into outDir")
-        assert(savedURL.lastPathComponent.contains("_copied.mp4"), "TC13b: Filename preserves expected suffix")
-        assert(FileManager.default.fileExists(atPath: savedURL.path), "TC13b: File exists with spaces in path")
+        assert(savedURL.deletingLastPathComponent().path == outDir.path, "TC12: Saved into outDir")
+        assert(savedURL.lastPathComponent.contains("_copied.mp4"), "TC12: Filename preserves expected suffix")
+        assert(FileManager.default.fileExists(atPath: savedURL.path), "TC12: File exists with spaces in path")
         let content = try String(contentsOf: savedURL, encoding: .utf8)
-        assert(content == "video dummy content", "TC13b: File content preserved")
+        assert(content == "video dummy content", "TC12: File content preserved")
     }
 
-    static func testTC14_ShellInterpreterExecution(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC13_ShellInterpreterExecution(sourceURL: URL, tempDir: URL) async throws {
         let shells = ["/bin/zsh", "/bin/bash", "/bin/sh"]
         let engine = PipelineEngine()
 
@@ -354,45 +354,45 @@ struct PipelineEngineTests {
             )
 
             let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-            assert(result.savedOutputURLs.count == 1, "TC14: Result for \(sh)")
+            assert(result.savedOutputURLs.count == 1, "TC13: Result for \(sh)")
             let saved = result.savedOutputURLs[0]
-            assert(FileManager.default.fileExists(atPath: saved.path), "TC14: Output file must exist for \(sh)")
+            assert(FileManager.default.fileExists(atPath: saved.path), "TC13: Output file must exist for \(sh)")
             let text = try String(contentsOf: saved, encoding: .utf8)
-            assert(text.contains("hello from shell"), "TC14: Text content matches for \(sh)")
+            assert(text.contains("hello from shell"), "TC13: Text content matches for \(sh)")
         }
     }
 
-    static func testTC15_EnvironmentPATHAutoInjection() throws {
+    static func testTC14_EnvironmentPATHAutoInjection() throws {
         let env = makeEnvironmentWithInjectedPath()
         guard let path = env["PATH"] else {
-            fatalError("TC15: PATH environment variable missing")
+            fatalError("TC14: PATH environment variable missing")
         }
 
-        assert(path.contains("/opt/homebrew/bin"), "TC15: PATH contains /opt/homebrew/bin")
-        assert(path.contains("/usr/local/bin"), "TC15: PATH contains /usr/local/bin")
-        assert(path.contains(".cargo/bin"), "TC15: PATH contains .cargo/bin")
-        assert(path.contains("/bin"), "TC15: PATH contains /bin")
+        assert(path.contains("/opt/homebrew/bin"), "TC14: PATH contains /opt/homebrew/bin")
+        assert(path.contains("/usr/local/bin"), "TC14: PATH contains /usr/local/bin")
+        assert(path.contains(".cargo/bin"), "TC14: PATH contains .cargo/bin")
+        assert(path.contains("/bin"), "TC14: PATH contains /bin")
 
         let components = path.components(separatedBy: ":")
         let unique = Set(components)
-        assert(components.count == unique.count, "TC15: PATH components must be unique (no duplicates)")
+        assert(components.count == unique.count, "TC14: PATH components must be unique (no duplicates)")
     }
 
-    static func testTC15a_EnvironmentUTF8LocaleDefaults() throws {
+    static func testTC15_EnvironmentUTF8LocaleDefaults() throws {
         let emptyEnv = makeEnvironmentWithInjectedPath(baseEnvironment: [:])
-        assert(emptyEnv["LANG"] == "en_US.UTF-8", "TC15a: Expected default LANG en_US.UTF-8 when missing, got \(String(describing: emptyEnv["LANG"]))")
-        assert(emptyEnv["LC_CTYPE"] == "UTF-8", "TC15a: Expected default LC_CTYPE UTF-8 when missing, got \(String(describing: emptyEnv["LC_CTYPE"]))")
+        assert(emptyEnv["LANG"] == "en_US.UTF-8", "TC15: Expected default LANG en_US.UTF-8 when missing, got \(String(describing: emptyEnv["LANG"]))")
+        assert(emptyEnv["LC_CTYPE"] == "UTF-8", "TC15: Expected default LC_CTYPE UTF-8 when missing, got \(String(describing: emptyEnv["LC_CTYPE"]))")
 
         let cLocaleEnv = makeEnvironmentWithInjectedPath(baseEnvironment: ["LANG": "C", "LC_CTYPE": "POSIX"])
-        assert(cLocaleEnv["LANG"] == "en_US.UTF-8", "TC15a: Expected C LANG to be overridden to en_US.UTF-8, got \(String(describing: cLocaleEnv["LANG"]))")
-        assert(cLocaleEnv["LC_CTYPE"] == "UTF-8", "TC15a: Expected POSIX LC_CTYPE to be overridden to UTF-8, got \(String(describing: cLocaleEnv["LC_CTYPE"]))")
+        assert(cLocaleEnv["LANG"] == "en_US.UTF-8", "TC15: Expected C LANG to be overridden to en_US.UTF-8, got \(String(describing: cLocaleEnv["LANG"]))")
+        assert(cLocaleEnv["LC_CTYPE"] == "UTF-8", "TC15: Expected POSIX LC_CTYPE to be overridden to UTF-8, got \(String(describing: cLocaleEnv["LC_CTYPE"]))")
 
         let customUTF8Env = makeEnvironmentWithInjectedPath(baseEnvironment: ["LANG": "th_TH.UTF-8", "LC_CTYPE": "th_TH.UTF-8"])
-        assert(customUTF8Env["LANG"] == "th_TH.UTF-8", "TC15a: Expected existing UTF-8 LANG to be preserved, got \(String(describing: customUTF8Env["LANG"]))")
-        assert(customUTF8Env["LC_CTYPE"] == "th_TH.UTF-8", "TC15a: Expected existing UTF-8 LC_CTYPE to be preserved, got \(String(describing: customUTF8Env["LC_CTYPE"]))")
+        assert(customUTF8Env["LANG"] == "th_TH.UTF-8", "TC15: Expected existing UTF-8 LANG to be preserved, got \(String(describing: customUTF8Env["LANG"]))")
+        assert(customUTF8Env["LC_CTYPE"] == "th_TH.UTF-8", "TC15: Expected existing UTF-8 LC_CTYPE to be preserved, got \(String(describing: customUTF8Env["LC_CTYPE"]))")
     }
 
-    static func testTC15b_PipeBufferDeadlockPrevention(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC16_PipeBufferDeadlockPrevention(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
 
         let largeOutputScript = "for i in $(seq 1 3000); do echo \"Deadlock stdout test line $i\"; echo \"Deadlock stderr test line $i\" >&2; done; cp {input} {output}"
@@ -411,11 +411,11 @@ struct PipelineEngineTests {
         )
 
         let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-        assert(result.savedOutputURLs.count == 1, "TC15b: Execution completed without pipe deadlock")
-        assert(FileManager.default.fileExists(atPath: result.savedOutputURLs[0].path), "TC15b: Output file exists")
+        assert(result.savedOutputURLs.count == 1, "TC16: Execution completed without pipe deadlock")
+        assert(FileManager.default.fileExists(atPath: result.savedOutputURLs[0].path), "TC16: Output file exists")
     }
 
-    static func testTC16_NonZeroExitCodeErrorHandling(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC17_NonZeroExitCodeErrorHandling(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
         let pipeline = ConversionPipeline(
             name: "Failure Test",
@@ -430,16 +430,16 @@ struct PipelineEngineTests {
 
         do {
             _ = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-            fatalError("TC16: Expected pipeline to throw on exit code 42")
+            fatalError("TC17: Expected pipeline to throw on exit code 42")
         } catch PipelineError.stepFailed(_, _, let reason) {
-            assert(reason.contains("42"), "TC16: Reason contains exit code 42: \(reason)")
-            assert(reason.contains("error occurred"), "TC16: Reason contains stderr text: \(reason)")
+            assert(reason.contains("42"), "TC17: Reason contains exit code 42: \(reason)")
+            assert(reason.contains("error occurred"), "TC17: Reason contains stderr text: \(reason)")
         } catch {
-            fatalError("TC16: Unexpected error type: \(error)")
+            fatalError("TC17: Unexpected error type: \(error)")
         }
     }
 
-    static func testTC17_OnErrorCommandTriggeringOnFailure(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC18_OnErrorCommandTriggeringOnFailure(sourceURL: URL, tempDir: URL) async throws {
         let recoveryFile = tempDir.appendingPathComponent("recovered_by_onerror_\(UUID().uuidString).txt")
         let engine = PipelineEngine()
         let pipeline = ConversionPipeline(
@@ -456,16 +456,16 @@ struct PipelineEngineTests {
 
         do {
             _ = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-            fatalError("TC17: Expected pipeline to fail")
+            fatalError("TC18: Expected pipeline to fail")
         } catch PipelineError.stepFailed {
-            assert(FileManager.default.fileExists(atPath: recoveryFile.path), "TC17: onErrorCommand must be executed and file created")
+            assert(FileManager.default.fileExists(atPath: recoveryFile.path), "TC18: onErrorCommand must be executed and file created")
             try? FileManager.default.removeItem(at: recoveryFile)
         } catch {
-            fatalError("TC17: Unexpected error: \(error)")
+            fatalError("TC18: Unexpected error: \(error)")
         }
     }
 
-    static func testTC18_DirectOutputMode(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC19_DirectOutputMode(sourceURL: URL, tempDir: URL) async throws {
         let directFile = tempDir.appendingPathComponent("tc18_direct_output.png")
         let engine = PipelineEngine()
         let pipeline = ConversionPipeline(
@@ -482,11 +482,11 @@ struct PipelineEngineTests {
         )
 
         let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-        assert(result.savedOutputURLs.contains(directFile), "TC18: Saved outputs contains direct output file")
-        assert(FileManager.default.fileExists(atPath: directFile.path), "TC18: Direct file exists on disk")
+        assert(result.savedOutputURLs.contains(directFile), "TC19: Saved outputs contains direct output file")
+        assert(FileManager.default.fileExists(atPath: directFile.path), "TC19: Direct file exists on disk")
     }
 
-    static func testTC18b_DirectOutputMissingFileDetection(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC20_DirectOutputMissingFileDetection(sourceURL: URL, tempDir: URL) async throws {
         let missingPath = tempDir.appendingPathComponent("never_created_\(UUID().uuidString).png").path
         let engine = PipelineEngine()
         let pipeline = ConversionPipeline(
@@ -504,15 +504,15 @@ struct PipelineEngineTests {
 
         do {
             _ = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-            fatalError("TC18b: Expected pipeline to fail due to missing output file")
+            fatalError("TC20: Expected pipeline to fail due to missing output file")
         } catch PipelineError.stepFailed(_, _, let reason) {
-            assert(reason.contains("Expected output file not found on disk"), "TC18b: Proper error message: \(reason)")
+            assert(reason.contains("Expected output file not found on disk"), "TC20: Proper error message: \(reason)")
         } catch {
-            fatalError("TC18b: Unexpected error: \(error)")
+            fatalError("TC20: Unexpected error: \(error)")
         }
     }
 
-    static func testTC18c_DirectOutputMissingExpectedPathValidation(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC21_DirectOutputMissingExpectedPathValidation(sourceURL: URL, tempDir: URL) async throws {
         let engine = PipelineEngine()
         let pipeline = ConversionPipeline(
             name: "Missing Expected Path Test",
@@ -529,15 +529,15 @@ struct PipelineEngineTests {
 
         do {
             _ = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-            fatalError("TC18c: Expected failure when expectedOutputPath is empty in direct mode")
+            fatalError("TC21: Expected failure when expectedOutputPath is empty in direct mode")
         } catch PipelineError.stepFailed(_, _, let reason) {
-            assert(reason.contains("expectedOutputPath is required when isDirectOutput is true"), "TC18c: Expected validation error: \(reason)")
+            assert(reason.contains("expectedOutputPath is required when isDirectOutput is true"), "TC21: Expected validation error: \(reason)")
         } catch {
-            fatalError("TC18c: Unexpected error: \(error)")
+            fatalError("TC21: Unexpected error: \(error)")
         }
     }
 
-    static func testTC20_ProcessCancellationSafety(sourceURL: URL, tempDir: URL) async throws {
+    static func testTC22_ProcessCancellationSafety(sourceURL: URL, tempDir: URL) async throws {
         let recoveryFile = tempDir.appendingPathComponent("should_not_exist_on_cancel_\(UUID().uuidString).txt")
         let engine = PipelineEngine()
         let pipeline = ConversionPipeline(
@@ -566,11 +566,11 @@ struct PipelineEngineTests {
         } catch is CancellationError {
             caughtCancelled = true
         } catch {
-            print("  Note: TC20 received error: \(error)")
+            print("  Note: TC22 received error: \(error)")
         }
 
-        assert(caughtCancelled, "TC20: Expected cancellation to be caught")
-        assert(!FileManager.default.fileExists(atPath: recoveryFile.path), "TC20: onErrorCommand must NOT be executed on cancellation!")
+        assert(caughtCancelled, "TC22: Expected cancellation to be caught")
+        assert(!FileManager.default.fileExists(atPath: recoveryFile.path), "TC22: onErrorCommand must NOT be executed on cancellation!")
     }
 
     private static func createSyntheticPNG(at url: URL, width: Int, height: Int) throws {

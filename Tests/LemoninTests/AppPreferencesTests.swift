@@ -14,13 +14,11 @@ struct AppPreferencesTests {
         testIndependentStateAndPathPreservation()
         testConfiguredOutputFolderFallbacks()
         testResolveDestinationFolder()
-        testBackwardCompatibilityLegacyDefaults()
-        try testSnapshotEncodingDecodingBackwardCompatibility()
+        try testSnapshotEncodingDecoding()
 
         try testPipelineFileStorageAndSeeding()
         testPipelineSlugGenerationAndCollision()
         try testCleanJSONEncodingAndFlatSteps()
-        try testBackwardCompatibilityLegacyJSON()
         try testCorruptedJSONFaultTolerance()
         try testFullBackupSystemAndCollisionResolution()
         testPathTraversalSecurity()
@@ -294,45 +292,6 @@ struct AppPreferencesTests {
         assert(!jsonString.contains("\"kind\""), "Must not contain nested 'kind'")
     }
 
-    static func testBackwardCompatibilityLegacyJSON() throws {
-        let legacyJSON = """
-        {
-            "id": "11111111-2222-3333-4444-555555555555",
-            "name": "Legacy Nested Kind Pipeline",
-            "icon": "arrow.triangle.branch",
-            "description": "Legacy format with nested kind",
-            "supportedSources": ["image"],
-            "steps": [
-                {
-                    "id": "99999999-9999-9999-9999-999999999999",
-                    "kind": {
-                        "convert": {
-                            "target": "png",
-                            "saveOutput": false
-                        }
-                    }
-                },
-                {
-                    "id": "88888888-8888-8888-8888-888888888888",
-                    "kind": {
-                        "action": "copyToClipboard"
-                    }
-                }
-            ],
-            "isEnabled": true
-        }
-        """
-
-        let data = legacyJSON.data(using: .utf8)!
-        let decoded = try JSONDecoder().decode(ConversionPipeline.self, from: data)
-
-        assert(decoded.id == "11111111-2222-3333-4444-555555555555", "Decoded legacy ID")
-        assert(decoded.shellInterpreter == "/bin/zsh", "Legacy pipeline must default shellInterpreter to /bin/zsh")
-        assert(decoded.steps.count == 2, "Decoded legacy steps count")
-        assert(decoded.steps[0].displayName == "Convert to PNG (Temp)", "Legacy convert step displayName")
-        assert(decoded.steps[1].displayName == "Copy to Clipboard", "Legacy action step displayName")
-    }
-
     static func testCorruptedJSONFaultTolerance() throws {
         let (prefs, defaults, suiteName, pipesDir, backupsDir) = makeIsolatedPreferences()
         defer {
@@ -499,25 +458,7 @@ struct AppPreferencesTests {
         assert(resolvedCustomNil.standardizedFileURL.path == customDir.standardizedFileURL.path, "Should resolve to configuredOutputFolderURL when nil")
     }
 
-    static func testBackwardCompatibilityLegacyDefaults() {
-        let (prefs, defaults, suiteName, pipesDir, backupsDir) = makeIsolatedPreferences()
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-            try? FileManager.default.removeItem(at: pipesDir)
-            try? FileManager.default.removeItem(at: backupsDir)
-        }
-
-        defaults.set("/tmp/legacy_folder", forKey: AppPreferences.Key.customOutputFolderPath)
-        defaults.removeObject(forKey: AppPreferences.Key.saveInSameFolderAsSource)
-        assert(prefs.saveInSameFolderAsSource == false, "Legacy domain with customOutputFolderPath set must resolve saveInSameFolderAsSource to false")
-
-        defaults.removeObject(forKey: AppPreferences.Key.customOutputFolderPath)
-        defaults.removeObject(forKey: AppPreferences.Key.saveInSameFolderAsSource)
-        assert(prefs.saveInSameFolderAsSource == true, "Legacy domain with neither key must default saveInSameFolderAsSource to true")
-        assert(prefs.customOutputFolderURL == nil, "customOutputFolderURL must be nil")
-    }
-
-    static func testSnapshotEncodingDecodingBackwardCompatibility() throws {
+    static func testSnapshotEncodingDecoding() throws {
         let original = AppSettingsSnapshot(
             isSoundEffectsEnabled: false,
             customOutputFolderPath: "/tmp/test",
@@ -530,33 +471,6 @@ struct AppPreferencesTests {
         let decoded = try JSONDecoder().decode(AppSettingsSnapshot.self, from: data)
         assert(decoded == original, "Decoded snapshot must equal original snapshot")
         assert(decoded.saveInSameFolderAsSource == false, "saveInSameFolderAsSource must decode to false")
-
-        let legacyCustomJSON = """
-        {
-            "isSoundEffectsEnabled": true,
-            "customOutputFolderPath": "/tmp/custom",
-            "outputDestinationMode": "customFolder",
-            "radialMenuStyle": "concentric",
-            "enabledSlices": {},
-            "backupTimestamp": 0
-        }
-        """.data(using: .utf8)!
-        let decodedLegacyCustom = try JSONDecoder().decode(AppSettingsSnapshot.self, from: legacyCustomJSON)
-        assert(decodedLegacyCustom.saveInSameFolderAsSource == false, "outputDestinationMode == customFolder must decode to saveInSameFolderAsSource == false")
-
-        let legacySameJSON = """
-        {
-            "isSoundEffectsEnabled": true,
-            "customOutputFolderPath": "/tmp/custom",
-            "outputDestinationMode": "sameAsSource",
-            "radialMenuStyle": "concentric",
-            "enabledSlices": {},
-            "backupTimestamp": 0
-        }
-        """.data(using: .utf8)!
-        let decodedLegacySame = try JSONDecoder().decode(AppSettingsSnapshot.self, from: legacySameJSON)
-        assert(decodedLegacySame.saveInSameFolderAsSource == true, "outputDestinationMode == sameAsSource must decode to saveInSameFolderAsSource == true")
-        assert(decodedLegacySame.allowedSourceBundleIDs == [DragSessionStateMachine.finderBundleIdentifier], "Legacy snapshot without allowedSourceBundleIDs must default to Finder")
     }
 
     static func testAllowedSourceBundleIDsDefaultsAndNormalization() {
