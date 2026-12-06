@@ -56,7 +56,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         button.image = Self.createLemonIcon()
         button.imagePosition = .imageOnly
-        button.toolTip = "\(AppIdentity.displayName) - Drag & Drop Converter"
     }
 
     private func setupMenu() {
