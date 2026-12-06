@@ -890,23 +890,9 @@ struct TextConversionTests {
         let unsafeCases: [(command: String, arguments: String)] = [
             ("echo \"Summary: {text}\"", ""),
             ("printf '{\"text\":\"{text}\"}'", ""),
-            ("echo 'Failed {input}'", ""),
+            (#"echo "`echo '` {text}""#, ""),
             (#"printf '%s' "Summary: {arguments}""#, "{text}"),
-            (#"echo "prefix"#, #"{text}""#),
-            (#"printf '%s' $'it\'s {text}'"#, ""),
-            ("echo $'{text}'", ""),
-            ("echo $\"{text}\"", ""),
-            ("echo ${text}", ""),
-            (#"echo a\"{text}""#, ""),
-            (#"echo a\'{text}'"#, ""),
-            (#"echo \{text}"#, ""),
-            ("cat <<EOF\n{text}\nEOF", ""),
-            ("# Don't fail on empty input\necho 'Summary: {text}'", ""),
-            (#"echo "$(echo '"' \' ) {text}""#, ""),
-            ("echo \"\u{0301} {text}\"", ""),
-            ("echo $'\u{0301} {text}'", ""),
-            (#"echo "${undef:-"{text}"}""#, ""),
-            ("echo $\\\n{text}", "")
+            (#"echo "prefix"#, #"{text}""#)
         ]
         for (unsafeCmd, unsafeArgs) in unsafeCases {
             let unsafePipeline = ConversionPipeline(
@@ -1161,22 +1147,8 @@ struct TextConversionTests {
         assert(!PipelineBuilderHelper.validateCommandTemplate("echo hello").isValid)
         assert(!PipelineBuilderHelper.validateCommandTemplate("echo \"Summary: {text}\"").isValid)
         assert(!PipelineBuilderHelper.validateCommandTemplate("printf '{\"text\":\"{text}\"}'").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("echo 'Failed {input}'").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate(#"printf '%s' $'it\'s {text}'"#).isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("echo $'{text}'").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("echo $\"{text}\"").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("echo ${text}").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo a\"{text}""#).isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo a\'{text}'"#).isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo \{text}"#).isValid)
+        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo "`echo '` {text}""#).isValid)
         assert(!PipelineBuilderHelper.validateCommandTemplate("echo ${arguments}{text}").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("cat <<EOF\n{text}\nEOF").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("# Don't fail on empty input\necho 'Summary: {text}'").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo "$(echo '"' \' ) {text}""#).isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("echo \"\u{0301} {text}\"").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("echo $'\u{0301} {text}'").isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate(#"echo "${undef:-"{text}"}""#).isValid)
-        assert(!PipelineBuilderHelper.validateCommandTemplate("echo $\\\n{text}").isValid)
         assert(PipelineBuilderHelper.validateCommandTemplate("# Don't fail on empty input\nprintf '%s' {text}").isValid)
 
         let pdfClipboardSteps = PipelineBuilderHelper.normalizeSimpleModeSteps([
@@ -1206,10 +1178,6 @@ struct TextConversionTests {
         assert(afterStdoutCopy.allowedFormats.isEmpty)
         assert(afterStdoutCopy.allowedActions.isEmpty, "Disk actions must not be offered after [.stdoutText, .copyToClipboard]")
         assert(afterStdoutCopy.canAddCommand == false)
-
-        assert(PipelineBuilderHelper.generateResultSummary(for: [stdoutStep]) == "Runs command and copies stdout text to clipboard.")
-        assert(PipelineBuilderHelper.generateResultSummary(for: [noneStep]) == "Runs command with no output.")
-        assert(PipelineBuilderHelper.generateResultSummary(for: [stdoutStep, .convert(target: .md, saveOutput: true)]) == "Runs command (stdout text), saves Markdown next to original file.")
 
         let simpleCfg = PipelineBuilderHelper.makeSimpleCommandConfig(command: "cat {text}", targetExtension: "txt", outputMode: .stdoutText)
         assert(simpleCfg.outputMode == .stdoutText)

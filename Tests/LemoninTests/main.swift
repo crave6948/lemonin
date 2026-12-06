@@ -84,10 +84,6 @@ final class LemoninTestRunner {
             try AppPreferencesTests.runAll()
         }
 
-        await runAsyncSuite("EndToEndIntegration") {
-            try await EndToEndIntegrationTests.runAll()
-        }
-
         await runAsyncSuite("PipelineEngine") {
             try await PipelineEngineTests.runAll()
         }

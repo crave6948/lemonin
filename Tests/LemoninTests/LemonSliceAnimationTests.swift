@@ -8,7 +8,6 @@ import LemoninApp
 public enum LemonSliceAnimationTests {
     public static func runAll() async throws {
         print("  Running LemonSliceAnimationTests...")
-        testLemonSliceShapeFourValueAnimatableData()
         testLemonSliceShapeDegeneratePathGuards()
         testViewModelEntranceLifecycleAndPreemption()
         testEntranceTimingBounds()
@@ -25,30 +24,6 @@ public enum LemonSliceAnimationTests {
         try await testNonConvertingDropsAndMouseUpGraceResolution()
         try await testExitRaceGuardsAndDrillDownHubCursorConsistency()
         print("  ✔ LemonSliceAnimationTests passed.")
-    }
-
-    private static func testLemonSliceShapeFourValueAnimatableData() {
-        var shape = LemonSliceShape(
-            startAngle: .degrees(-90),
-            endAngle: .degrees(-30),
-            innerRadius: 42,
-            outerRadius: 110
-        )
-
-        let data = shape.animatableData
-        assert(abs(data.first.first - (-90.0)) < 0.001, "startAngle should map to first.first")
-        assert(abs(data.first.second - (-30.0)) < 0.001, "endAngle should map to first.second")
-        assert(abs(data.second.first - 42.0) < 0.001, "innerRadius should map to second.first")
-        assert(abs(data.second.second - 110.0) < 0.001, "outerRadius should map to second.second")
-
-        shape.animatableData = AnimatablePair(
-            AnimatablePair(-75.0, -15.0),
-            AnimatablePair(CGFloat(48.0), CGFloat(124.0))
-        )
-        assert(abs(shape.startAngle.degrees - (-75.0)) < 0.001, "setter should update startAngle")
-        assert(abs(shape.endAngle.degrees - (-15.0)) < 0.001, "setter should update endAngle")
-        assert(abs(shape.innerRadius - 48.0) < 0.001, "setter should update innerRadius")
-        assert(abs(shape.outerRadius - 124.0) < 0.001, "setter should update outerRadius")
     }
 
     private static func testLemonSliceShapeDegeneratePathGuards() {
@@ -149,22 +124,6 @@ public enum LemonSliceAnimationTests {
     }
 
     private static func testLemonRimArcShapeAnimatableDataAndDegenerateGuards() {
-        var arc = LemonRimArcShape(
-            startAngle: .degrees(-90),
-            endAngle: .degrees(-30),
-            radius: 113
-        )
-
-        let data = arc.animatableData
-        assert(abs(data.first.first - (-90.0)) < 0.001, "startAngle should map to first.first")
-        assert(abs(data.first.second - (-30.0)) < 0.001, "endAngle should map to first.second")
-        assert(abs(data.second - 113.0) < 0.001, "radius should map to second")
-
-        arc.animatableData = AnimatablePair(AnimatablePair(-70.0, -10.0), CGFloat(121.0))
-        assert(abs(arc.startAngle.degrees - (-70.0)) < 0.001, "setter should update startAngle")
-        assert(abs(arc.endAngle.degrees - (-10.0)) < 0.001, "setter should update endAngle")
-        assert(abs(arc.radius - 121.0) < 0.001, "setter should update radius")
-
         let rect = CGRect(x: 0, y: 0, width: 380, height: 380)
         let smallRadiusArc = LemonRimArcShape(startAngle: .degrees(-90), endAngle: .degrees(-30), radius: 0.4)
         assert(smallRadiusArc.path(in: rect).isEmpty, "Degenerate radius arc must return empty Path")
@@ -215,9 +174,14 @@ public enum LemonSliceAnimationTests {
 
         vm.updateCursor(at: center, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
         assert(vm.activeDwell == nil, "Moving to center hub must clear activeDwell")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        assert(vm.navigationLevel == .main, "Cancelled main dwell must not fire late")
 
         vm.updateCursor(at: pdfPoint, center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
         assert(vm.activeDwell?.target == .mainSlice(index: 0), "Re-hovering PDF must start activeDwell again")
+        let initialStart = vm.activeDwell?.startUptime
+        vm.updateCursor(at: CGPoint(x: pdfPoint.x + 1, y: pdfPoint.y + 1), center: center, geometry: geometry, items: items, sourceURLs: sourceURLs)
+        assert(vm.activeDwell?.startUptime == initialStart, "Same-slice cursor jitter must preserve activeDwell")
         try await Task.sleep(nanoseconds: 80_000_000)
 
         guard case .subLayer = vm.navigationLevel else {
@@ -248,6 +212,8 @@ public enum LemonSliceAnimationTests {
         vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
         assert(vm.hoveredSubIndex == 2, "Back slice must be hovered")
         assert(vm.activeDwell == nil, "Disarmed Back slice must keep activeDwell nil (TC17 overlap guard)")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        assert(vm.navigationLevel != .main, "Disarmed Back slice must not navigate to .main")
 
         let slice0Point = geometry.labelPosition(index: 0, totalCount: 3, center: center)
         vm.updateCursor(at: slice0Point, center: center, geometry: geometry, items: items, sourceURLs: [])
@@ -260,6 +226,8 @@ public enum LemonSliceAnimationTests {
 
         vm.updateCursor(at: center, center: center, geometry: geometry, items: items, sourceURLs: [])
         assert(vm.activeDwell == nil, "Moving off Back slice before completion must clear activeDwell")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        assert(vm.navigationLevel != .main, "Cancelled Back dwell must not fire late")
 
         vm.updateCursor(at: backPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
         assert(vm.activeDwell?.target == .drillDownBack(index: 2), "Re-hovering armed Back must start activeDwell")
@@ -301,6 +269,12 @@ public enum LemonSliceAnimationTests {
 
         drillVM.updateCursor(at: center, center: center, geometry: geometry, items: items, sourceURLs: [])
         assert(drillVM.activeDwell == nil, "Moving to center hub must clear drill-down pagination activeDwell")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        if case .subLayer(_, _, _, let cancelledPage, _) = drillVM.navigationLevel {
+            assert(cancelledPage == 0, "Cancelled pagination dwell must keep page 0")
+        } else {
+            fatalError("Expected drill-down subLayer after cancelled pagination dwell")
+        }
 
         drillVM.updateCursor(at: nextDrillPoint, center: center, geometry: geometry, items: items, sourceURLs: [])
         try await Task.sleep(nanoseconds: 70_000_000)

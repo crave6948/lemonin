@@ -91,6 +91,18 @@ struct ConversionEngineTests {
         let imageOutput = try await pdfConverter.convert(from: pdfOutput, to: .png, destinationFolder: tempDir)
         assert(FileManager.default.fileExists(atPath: imageOutput.path), "PNG from PDF must exist")
         assert(imageOutput.pathExtension == "png", "Expected extension png")
+
+        // Verify destinationFolder: nil writes next to source file
+        let sameFolderSubdir = tempDir.appendingPathComponent("same_folder_check")
+        try FileManager.default.createDirectory(at: sameFolderSubdir, withIntermediateDirectories: true)
+        let localPNG = sameFolderSubdir.appendingPathComponent("local.png")
+        try createSyntheticPNG(at: localPNG, width: 32, height: 32)
+        let sameFolderPDF = try await ConversionEngine().convert(from: localPNG, to: .pdf, destinationFolder: nil)
+        assert(
+            sameFolderPDF.deletingLastPathComponent().resolvingSymlinksInPath().path == sameFolderSubdir.resolvingSymlinksInPath().path,
+            "destinationFolder: nil must write in same folder as source"
+        )
+        assert(FileManager.default.fileExists(atPath: sameFolderPDF.path), "Same-folder PDF output must exist")
     }
     
     private static func testWebPConverter(sourcePNG: URL, tempDir: URL) async throws {
@@ -201,6 +213,29 @@ struct ConversionEngineTests {
             assertionFailure("Expected error for corrupted PNG")
         } catch let error as ConversionError {
             assert(error == .corruptedInputFile(corruptPNG), "Expected corruptedInputFile error, got \(error)")
+        }
+
+        do {
+            _ = try await engine.convert(from: corruptPNG, to: .pdf, destinationFolder: tempDir)
+            assertionFailure("Expected error for corrupted PNG -> PDF")
+        } catch let error as ConversionError {
+            assert(error == .corruptedInputFile(corruptPNG), "Expected corruptedInputFile error for PDF, got \(error)")
+        }
+
+        let validPNG = tempDir.appendingPathComponent("valid_for_readonly.png")
+        try createSyntheticPNG(at: validPNG, width: 32, height: 32)
+        let readOnlyDir = tempDir.appendingPathComponent("read_only_folder")
+        try FileManager.default.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readOnlyDir.path)
+        }
+        do {
+            _ = try await engine.convert(from: validPNG, to: .pdf, destinationFolder: readOnlyDir)
+            assertionFailure("Converting to read-only folder must throw fileWriteFailed")
+        } catch ConversionError.fileWriteFailed {
+        } catch {
+            assertionFailure("Expected ConversionError.fileWriteFailed, got \(error)")
         }
     }
 }

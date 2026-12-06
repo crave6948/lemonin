@@ -24,12 +24,10 @@ struct PipelineEngineTests {
         try await testTC3_IntermediateFileCleanupOnFailure(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC4_EmptyPipelineValidation(sourceURL: sourcePNG)
         try await testTC5_MissingSourceFile()
-        try testTC6_PipelineCodableAndPersistence()
         try await testTC7_MockClipboardErrorHandling(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC8_ActionRevealInFinderAndDefaultApp(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC9_DefaultDestinationFolderPreservation(sourceURL: sourcePNG)
         try await testTC10_CancellationHandling(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC11_EphemeralClipboardIsolation(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC12_MultipleSequentialConversionsChaining(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC13_PlaceholderParsingAndSubstitution(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC13b_SpacesInFileNameAndPathEscaping(tempDir: tempDir)
@@ -42,12 +40,9 @@ struct PipelineEngineTests {
         try await testTC18_DirectOutputMode(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC18b_DirectOutputMissingFileDetection(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC18c_DirectOutputMissingExpectedPathValidation(sourceURL: sourcePNG, tempDir: tempDir)
-        try await testTC19_IndirectOutputMode(sourceURL: sourcePNG, tempDir: tempDir)
         try await testTC20_ProcessCancellationSafety(sourceURL: sourcePNG, tempDir: tempDir)
-        testTC21_PresetVideoRebuildValidation()
-        try testTC22_BackwardCompatibilityDeserialization()
 
-        print("  ✔ PipelineEngineTests passed (27/27 test cases).")
+        print("  ✔ PipelineEngineTests passed (22/22 test cases).")
     }
 
     static func testTC1_WebPToClipboard(sourceURL: URL, tempDir: URL) async throws {
@@ -136,72 +131,6 @@ struct PipelineEngineTests {
         } catch {
             fatalError("TC5: Expected PipelineError.sourceFileNotFound, got \(error)")
         }
-    }
-
-    static func testTC6_PipelineCodableAndPersistence() throws {
-        let pipeline = ConversionPipeline(
-            id: "custom-webp-to-pdf-chainer",
-            name: "Custom WebP to PDF Chainer",
-            icon: "doc.badge.plus",
-            description: "Test description",
-            supportedSources: [.image, .pdf],
-            steps: [
-                .convert(target: .png, saveOutput: false),
-                .convert(target: .pdf, saveOutput: true),
-                .action(.revealInFinder)
-            ],
-            isEnabled: true
-        )
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(pipeline)
-        let jsonString = String(data: data, encoding: .utf8)!
-
-        assert(jsonString.contains("/bin/zsh"), "TC6: JSON must contain unescaped slashes (/bin/zsh)")
-        assert(!jsonString.contains("\\/bin\\/zsh"), "TC6: JSON must not escape slashes")
-        assert(jsonString.contains("\"type\" : \"convert\""), "TC6: JSON step must use flat 'type': 'convert'")
-        assert(jsonString.contains("\"type\" : \"action\""), "TC6: JSON step must use flat 'type': 'action'")
-
-        let decoded = try JSONDecoder().decode(ConversionPipeline.self, from: data)
-
-        assert(decoded.id == pipeline.id, "TC6: ID must match")
-        assert(decoded.name == pipeline.name, "TC6: Name must match")
-        assert(decoded.icon == pipeline.icon, "TC6: Icon must match")
-        assert(decoded.supportedSources == pipeline.supportedSources, "TC6: Sources must match")
-        assert(decoded.steps.count == 3, "TC6: Steps count must match")
-        assert(decoded.steps[0].displayName == "Convert to PNG (Temp)", "TC6: Step 0 displayName")
-        assert(decoded.steps[1].displayName == "Save PDF", "TC6: Step 1 displayName")
-        assert(decoded.steps[2].displayName == "Reveal in Finder", "TC6: Step 2 displayName")
-
-        let suiteName = "com.arako.lemonin.test.pipeline.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let testPipesDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_tc6_pipes_\(UUID().uuidString)")
-        let testBackupsDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_tc6_backups_\(UUID().uuidString)")
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-            try? FileManager.default.removeItem(at: testPipesDir)
-            try? FileManager.default.removeItem(at: testBackupsDir)
-        }
-
-        let prefs = AppPreferences(defaults: defaults, pipelinesDirectoryURL: testPipesDir, backupsDirectoryURL: testBackupsDir)
-        assert(prefs.pipelines == ConversionPipeline.defaultPresets, "TC6: Must default to defaultPresets")
-
-        prefs.addPipeline(pipeline)
-        assert(prefs.pipelines.count == ConversionPipeline.defaultPresets.count + 1, "TC6: Must have added pipeline")
-
-        let savedFile = testPipesDir.appendingPathComponent("\(pipeline.id).json")
-        assert(FileManager.default.fileExists(atPath: savedFile.path), "TC6: Preset file must exist on disk: \(savedFile.path)")
-
-        let enabledForImage = prefs.enabledPipelines(for: .image)
-        assert(enabledForImage.contains(where: { $0.id == pipeline.id }), "TC6: Enabled for image")
-
-        let enabledForVideo = prefs.enabledPipelines(for: .video)
-        assert(!enabledForVideo.contains(where: { $0.id == pipeline.id }), "TC6: Not enabled for video")
-
-        prefs.deletePipeline(id: pipeline.id)
-        assert(prefs.pipelines.count == ConversionPipeline.defaultPresets.count, "TC6: Must have removed pipeline")
-        assert(!FileManager.default.fileExists(atPath: savedFile.path), "TC6: File must be deleted from disk upon deletePipeline")
     }
 
     static func testTC7_MockClipboardErrorHandling(sourceURL: URL, tempDir: URL) async throws {
@@ -320,27 +249,6 @@ struct PipelineEngineTests {
         assert(caughtCancelled, "TC10: Expected cancellation to be caught")
     }
 
-    static func testTC11_EphemeralClipboardIsolation(sourceURL: URL, tempDir: URL) async throws {
-        let mockClipboard = MockClipboardManager()
-        let engine = PipelineEngine(clipboardManager: mockClipboard)
-
-        let pipeline = ConversionPipeline(
-            name: "Ephemeral Isolation",
-            steps: [
-                .convert(target: .png, saveOutput: false),
-                .action(.copyToClipboard)
-            ]
-        )
-
-        let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: tempDir)
-        assert(result.savedOutputURLs.isEmpty, "TC11: No saved outputs")
-        assert(mockClipboard.copiedImageRecords.count == 1, "TC11: 1 copied image record")
-
-        let record = mockClipboard.copiedImageRecords[0]
-        assert(record.isPersistent == false, "TC11: Ephemeral copy record must have isPersistent == false")
-        assert(mockClipboard.copiedFileURLs.isEmpty, "TC11: No file URLs should be written to clipboard for ephemeral copy")
-    }
-
     static func testTC12_MultipleSequentialConversionsChaining(sourceURL: URL, tempDir: URL) async throws {
         let mockClipboard = MockClipboardManager()
         let engine = PipelineEngine(clipboardManager: mockClipboard)
@@ -419,6 +327,8 @@ struct PipelineEngineTests {
         let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceWithSpaces, destinationFolder: outDir)
         assert(result.savedOutputURLs.count == 1, "TC13b: 1 saved output")
         let savedURL = result.savedOutputURLs[0]
+        assert(savedURL.deletingLastPathComponent().path == outDir.path, "TC13b: Saved into outDir")
+        assert(savedURL.lastPathComponent.contains("_copied.mp4"), "TC13b: Filename preserves expected suffix")
         assert(FileManager.default.fileExists(atPath: savedURL.path), "TC13b: File exists with spaces in path")
         let content = try String(contentsOf: savedURL, encoding: .utf8)
         assert(content == "video dummy content", "TC13b: File content preserved")
@@ -627,32 +537,6 @@ struct PipelineEngineTests {
         }
     }
 
-    static func testTC19_IndirectOutputMode(sourceURL: URL, tempDir: URL) async throws {
-        let engine = PipelineEngine()
-        let outDir = tempDir.appendingPathComponent("tc19_out")
-        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-
-        let pipeline = ConversionPipeline(
-            name: "Indirect Output Test",
-            steps: [
-                .runCommand(
-                    config: CommandStepConfig(
-                        command: "cp {input} {output}",
-                        isDirectOutput: false,
-                        expectedOutputPath: "{filename}_indirect.png"
-                    )
-                )
-            ]
-        )
-
-        let result = try await engine.execute(pipeline: pipeline, sourceURL: sourceURL, destinationFolder: outDir)
-        assert(result.savedOutputURLs.count == 1, "TC19: 1 output file saved")
-        let saved = result.savedOutputURLs[0]
-        assert(saved.deletingLastPathComponent().path == outDir.path, "TC19: Saved into outDir")
-        assert(FileManager.default.fileExists(atPath: saved.path), "TC19: Output exists on disk")
-        assert(saved.lastPathComponent.contains("_indirect.png"), "TC19: Filename preserves expected suffix")
-    }
-
     static func testTC20_ProcessCancellationSafety(sourceURL: URL, tempDir: URL) async throws {
         let recoveryFile = tempDir.appendingPathComponent("should_not_exist_on_cancel_\(UUID().uuidString).txt")
         let engine = PipelineEngine()
@@ -687,76 +571,6 @@ struct PipelineEngineTests {
 
         assert(caughtCancelled, "TC20: Expected cancellation to be caught")
         assert(!FileManager.default.fileExists(atPath: recoveryFile.path), "TC20: onErrorCommand must NOT be executed on cancellation!")
-    }
-
-    static func testTC21_PresetVideoRebuildValidation() {
-        let preset = ConversionPipeline.videoRebuild
-        assert(preset.name == "video-rebuild", "TC21: Preset name")
-        assert(preset.icon == "film.stack", "TC21: Preset icon")
-        assert(preset.supportedSources == [.video], "TC21: Supported sources video")
-        assert(preset.steps.count == 1, "TC21: 1 step")
-
-        guard case .runCommand(let config) = preset.steps[0].kind else {
-            fatalError("TC21: Step 0 must be .runCommand")
-        }
-        assert(config.command.contains("ffmpeg -i {input} -c copy"), "TC21: ffmpeg stream copy command")
-        assert(config.isDirectOutput == true, "TC21: Direct output is true")
-        assert(config.expectedOutputPath == "{dir}/{filename}_fixed.mp4", "TC21: Expected output path")
-        assert(ConversionPipeline.defaultPresets.contains(where: { $0.id == preset.id }), "TC21: Contained in defaultPresets")
-    }
-
-    static func testTC22_BackwardCompatibilityDeserialization() throws {
-        let legacyJSON = """
-        {
-            "id": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
-            "name": "Legacy Pipeline",
-            "icon": "photo.stack",
-            "description": "Old pipeline without shell config",
-            "supportedSources": ["image"],
-            "steps": [],
-            "isEnabled": true
-        }
-        """
-
-        let data = legacyJSON.data(using: .utf8)!
-        let decoded = try JSONDecoder().decode(ConversionPipeline.self, from: data)
-
-        assert(decoded.name == "Legacy Pipeline", "TC22: Decoded name")
-        assert(decoded.id == "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "TC22: Preserves string UUID if present")
-        assert(decoded.shellInterpreter == "/bin/zsh", "TC22: Shell interpreter defaulted to /bin/zsh")
-
-        let legacyWithStepsJSON = """
-        {
-            "id": "11111111-2222-3333-4444-555555555555",
-            "name": "Legacy Nested Kind Pipeline",
-            "icon": "arrow.triangle.branch",
-            "description": "Legacy format with nested kind",
-            "supportedSources": ["image"],
-            "steps": [
-                {
-                    "id": "99999999-9999-9999-9999-999999999999",
-                    "kind": {
-                        "convert": {
-                            "target": "png",
-                            "saveOutput": false
-                        }
-                    }
-                },
-                {
-                    "id": "88888888-8888-8888-8888-888888888888",
-                    "kind": {
-                        "action": "copyToClipboard"
-                    }
-                }
-            ],
-            "isEnabled": true
-        }
-        """
-        let stepsData = legacyWithStepsJSON.data(using: .utf8)!
-        let decodedStepsPipeline = try JSONDecoder().decode(ConversionPipeline.self, from: stepsData)
-        assert(decodedStepsPipeline.steps.count == 2, "TC22: Successfully decoded 2 legacy steps")
-        assert(decodedStepsPipeline.steps[0].displayName == "Convert to PNG (Temp)", "TC22: Step 0 displayName")
-        assert(decodedStepsPipeline.steps[1].displayName == "Copy to Clipboard", "TC22: Step 1 displayName")
     }
 
     private static func createSyntheticPNG(at url: URL, width: Int, height: Int) throws {

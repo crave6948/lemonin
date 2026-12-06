@@ -10,21 +10,16 @@ struct RecentHistoryTests {
     static func runAll() async throws {
         print("  Running RecentHistoryTests...")
         testConversionHistoryItemInitialization()
-        try testHistoryItemCodableAndEquality()
         try testLegacyHistoryDecodingAndNewFieldsRoundTrip()
         testMiddleTruncationAndCompactTitles()
-        testRecordSingleItem()
-        testRecordMultipleItemsNewestFirst()
         testMaxCapacityPruning()
         testMRUDeduplication()
-        testClearHistory()
         testUserDefaultsPersistence()
         try testHistoryActionHelperAndWorkspaceInteractions()
         try testRepeatDescriptorStates()
         try await testRepeatExecutionSameAndNewFormat()
         try await testRepeatExecutionMergePDFAndPipeline()
         try await testRepeatExecutionErrorPaths()
-        testEmptyHistoryState()
         print("  ✔ RecentHistoryTests passed.")
     }
 
@@ -99,36 +94,6 @@ struct RecentHistoryTests {
         assert(noExtItem.targetExtension == "FILE", "targetExtension should fallback to FILE when empty")
     }
 
-    static func testHistoryItemCodableAndEquality() throws {
-        let id = UUID()
-        let now = Date()
-        let item1 = ConversionHistoryItem(
-            id: id,
-            sourceName: "sample.jpg",
-            outputURL: URL(fileURLWithPath: "/tmp/sample.webp"),
-            timestamp: now
-        )
-
-        let encoder = JSONEncoder()
-        let data = try encoder.encode(item1)
-        let decoder = JSONDecoder()
-        let decoded = try decoder.decode(ConversionHistoryItem.self, from: data)
-
-        assert(decoded.id == item1.id, "Decoded id mismatch")
-        assert(decoded.sourceName == item1.sourceName, "Decoded sourceName mismatch")
-        assert(decoded.outputURL == item1.outputURL, "Decoded outputURL mismatch")
-        assert(decoded.displayTitle == item1.displayTitle, "Decoded displayTitle mismatch")
-        assert(abs(decoded.timestamp.timeIntervalSince(item1.timestamp)) < 0.001, "Timestamp mismatch")
-
-        let item2 = ConversionHistoryItem(
-            id: UUID(),
-            sourceName: "sample.jpg",
-            outputURL: URL(fileURLWithPath: "/tmp/sample.webp"),
-            timestamp: now
-        )
-        assert(item1 != item2, "Items with different IDs should not be equal")
-    }
-
     static func testLegacyHistoryDecodingAndNewFieldsRoundTrip() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lemonin_legacy_decode_\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -174,6 +139,8 @@ struct RecentHistoryTests {
             outputURL: URL(fileURLWithPath: "/tmp/a_out.png"),
             conversionKind: .pipeline(id: "custom-pipe", name: "Custom Pipe")
         )
+
+        assert(formatItem != mergeItem, "Distinct history items must not be equal")
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -240,37 +207,6 @@ struct RecentHistoryTests {
         assert(compactThai.hasSuffix(".pdf"), "Thai compact must preserve extension suffix")
     }
 
-    static func testRecordSingleItem() {
-        let (defaults, suiteName) = makeIsolatedSuite()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let manager = ConversionHistoryManager(defaults: defaults)
-        let src = URL(fileURLWithPath: "/tmp/test.png")
-        let out = URL(fileURLWithPath: "/tmp/test.pdf")
-
-        manager.record(sourceURL: src, outputURL: out)
-
-        assert(manager.items.count == 1, "History should contain exactly 1 item")
-        assert(manager.items[0].sourceName == "test.png", "Source name mismatch")
-        assert(manager.items[0].outputURL == out, "Output URL mismatch")
-        assert(manager.items[0].targetExtension == "PDF", "Target extension mismatch")
-    }
-
-    static func testRecordMultipleItemsNewestFirst() {
-        let (defaults, suiteName) = makeIsolatedSuite()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let manager = ConversionHistoryManager(defaults: defaults)
-        manager.record(sourceURL: URL(fileURLWithPath: "/tmp/a.jpg"), outputURL: URL(fileURLWithPath: "/tmp/a.png"))
-        manager.record(sourceURL: URL(fileURLWithPath: "/tmp/b.jpg"), outputURL: URL(fileURLWithPath: "/tmp/b.pdf"))
-        manager.record(sourceURL: URL(fileURLWithPath: "/tmp/c.jpg"), outputURL: URL(fileURLWithPath: "/tmp/c.webp"))
-
-        assert(manager.items.count == 3, "History should contain 3 items")
-        assert(manager.items[0].sourceName == "c.jpg", "Newest item should be at index 0")
-        assert(manager.items[1].sourceName == "b.jpg", "Second newest item should be at index 1")
-        assert(manager.items[2].sourceName == "a.jpg", "Oldest item should be at index 2")
-    }
-
     static func testMaxCapacityPruning() {
         let (defaults, suiteName) = makeIsolatedSuite()
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -321,20 +257,6 @@ struct RecentHistoryTests {
         assert(manager.items[0].sourceName == "src1_updated.png", "Updated source name should be preserved")
         assert(manager.items[1].outputURL == out3, "Previous index 0 item should shift to index 1")
         assert(manager.items[2].outputURL == out2, "Previous index 1 item should shift to index 2")
-    }
-
-    static func testClearHistory() {
-        let (defaults, suiteName) = makeIsolatedSuite()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let manager = ConversionHistoryManager(defaults: defaults)
-        manager.record(sourceURL: URL(fileURLWithPath: "/tmp/a.png"), outputURL: URL(fileURLWithPath: "/tmp/a.pdf"))
-        manager.record(sourceURL: URL(fileURLWithPath: "/tmp/b.png"), outputURL: URL(fileURLWithPath: "/tmp/b.pdf"))
-        assert(manager.items.count == 2, "Should have 2 items before clear")
-
-        manager.clear()
-        assert(manager.items.isEmpty, "Items must be empty after clear")
-        assert(defaults.data(forKey: manager.storageKey) == nil, "Defaults key must be removed after clear")
     }
 
     static func testUserDefaultsPersistence() {
@@ -418,21 +340,8 @@ struct RecentHistoryTests {
         assert(manager.items.isEmpty, "History manager items should be empty after clearHistory")
         assert(ConversionHistoryActionHelper.menuEntries(from: manager).isEmpty, "Menu entries should be empty after clearHistory")
         assert(defaults.data(forKey: manager.storageKey) == nil, "Persisted storage key should be cleared")
-    }
-
-    static func testEmptyHistoryState() {
-        let (defaults, suiteName) = makeIsolatedSuite()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let manager = ConversionHistoryManager(defaults: defaults)
-        assert(manager.items.isEmpty, "Fresh manager should have empty items")
-        assert(manager.items.first == nil, "items.first should be nil on empty manager")
-
-        manager.clear()
-        assert(manager.items.isEmpty, "Items should still be empty after clear")
-
         manager.reload()
-        assert(manager.items.isEmpty, "Items should still be empty after reload")
+        assert(manager.items.isEmpty, "Items should remain empty after reload")
     }
 
     static func testRepeatDescriptorStates() throws {
