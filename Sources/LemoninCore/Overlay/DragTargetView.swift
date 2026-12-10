@@ -99,7 +99,7 @@ public final class DragTargetView: NSView {
         hostView.autoresizingMask = [.width, .height]
         addSubview(hostView)
 
-        registerForDraggedTypes([.fileURL, .string])
+        registerForDraggedTypes([.fileURL, .URL, .string])
     }
 
     public func configure(
@@ -137,6 +137,15 @@ public final class DragTargetView: NSView {
             } else {
                 sourceText = rawText
                 validatedPayload = .text(rawText)
+            }
+        case .url(let webURL):
+            validURLs = []
+            if WebURLClassifier.isValidWebURL(webURL) {
+                sourceText = webURL.host ?? webURL.absoluteString
+                validatedPayload = .url(webURL)
+            } else {
+                sourceText = nil
+                validatedPayload = nil
             }
         }
 
@@ -375,6 +384,8 @@ public final class DragTargetView: NSView {
                 return valid.isEmpty ? nil : .files(valid)
             case .text(let rawText):
                 return rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .text(rawText)
+            case .url(let webURL):
+                return WebURLClassifier.isValidWebURL(webURL) ? .url(webURL) : nil
             }
         }
 

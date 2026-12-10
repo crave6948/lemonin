@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 public enum DragPayload: Sendable, Equatable {
     case files([URL])
     case text(String)
+    case url(URL)
 }
 
 public struct DragSessionStateMachine: Sendable {
@@ -24,6 +25,12 @@ public struct DragSessionStateMachine: Sendable {
         case activeTextOverlay(text: String, centerPoint: CGPoint, hoveredSlice: Int?)
 
         case convertingText(text: String, target: TargetFormat)
+
+        case draggingURLWithoutTrigger(url: URL)
+
+        case activeURLOverlay(url: URL, centerPoint: CGPoint, hoveredSlice: Int?)
+
+        case convertingURL(url: URL, target: TargetFormat)
     }
 
     public static let finderBundleIdentifier = "com.apple.finder"
@@ -68,7 +75,8 @@ public struct DragSessionStateMachine: Sendable {
     public static func classifyDragPasteboard(
         localFileURLs: [URL],
         hasRawImageData: Bool,
-        plainText: String?
+        plainText: String?,
+        webURLs: [URL] = []
     ) -> DragPayload? {
         if !localFileURLs.isEmpty {
             let validURLs = filterConvertibleFileURLs(localFileURLs)
@@ -79,8 +87,15 @@ public struct DragSessionStateMachine: Sendable {
             return nil
         }
 
+        if let firstWebURL = webURLs.first(where: { WebURLClassifier.isValidWebURL($0) }) {
+            return .url(firstWebURL)
+        }
+
         if let text = plainText,
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let parsedURL = WebURLClassifier.parseWebURL(from: text) {
+                return .url(parsedURL)
+            }
             return .text(text)
         }
 
@@ -91,6 +106,7 @@ public struct DragSessionStateMachine: Sendable {
         localFileURLs: [URL],
         hasRawImageData: Bool,
         plainText: String?,
+        webURLs: [URL] = [],
         frontmostBundleIdentifier: String?,
         currentChangeCount: Int,
         baselineChangeCount: Int,
@@ -106,7 +122,8 @@ public struct DragSessionStateMachine: Sendable {
         return classifyDragPasteboard(
             localFileURLs: localFileURLs,
             hasRawImageData: hasRawImageData,
-            plainText: plainText
+            plainText: plainText,
+            webURLs: webURLs
         )
     }
 
@@ -142,6 +159,17 @@ public struct DragSessionStateMachine: Sendable {
             return (nil, true)
         }
 
+        let anyURLs = (pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
+        if !anyURLs.isEmpty {
+            let validWebURLs = anyURLs.filter { WebURLClassifier.isValidWebURL($0) }
+            if let firstWebURL = validWebURLs.first {
+                return (.url(firstWebURL), false)
+            }
+            if anyURLs.contains(where: { $0.isFileURL }) {
+                return (nil, true)
+            }
+        }
+
         let plainText = pasteboard.string(forType: .string)
         if let classified = classifyDragPasteboard(
             localFileURLs: [],
@@ -151,8 +179,7 @@ public struct DragSessionStateMachine: Sendable {
             return (classified, false)
         }
 
-        if let anyURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
-           !anyURLs.isEmpty {
+        if !anyURLs.isEmpty {
             return (nil, true)
         }
 
@@ -210,6 +237,16 @@ public struct DragSessionStateMachine: Sendable {
             } else {
                 state = .draggingTextWithoutTrigger(text: rawText)
             }
+        case .url(let webURL):
+            guard WebURLClassifier.isValidWebURL(webURL) else {
+                state = .idle
+                return
+            }
+            if isTriggerActive {
+                state = .activeURLOverlay(url: webURL, centerPoint: mouseLocation, hoveredSlice: nil)
+            } else {
+                state = .draggingURLWithoutTrigger(url: webURL)
+            }
         }
     }
 
@@ -233,6 +270,17 @@ public struct DragSessionStateMachine: Sendable {
             } else {
                 state = .activeTextOverlay(text: currentText, centerPoint: mouseLocation, hoveredSlice: nil)
             }
+        case .draggingURLWithoutTrigger(let currentURL):
+            if let urls = fileURLs {
+                let validURLs = Self.filterConvertibleFileURLs(urls)
+                guard !validURLs.isEmpty else {
+                    state = .idle
+                    return
+                }
+                state = .activeOverlay(fileURLs: validURLs, centerPoint: mouseLocation, hoveredSlice: nil)
+            } else {
+                state = .activeURLOverlay(url: currentURL, centerPoint: mouseLocation, hoveredSlice: nil)
+            }
         case .idle:
             if let urls = fileURLs {
                 let validURLs = Self.filterConvertibleFileURLs(urls)
@@ -240,7 +288,7 @@ public struct DragSessionStateMachine: Sendable {
                     state = .activeOverlay(fileURLs: validURLs, centerPoint: mouseLocation, hoveredSlice: nil)
                 }
             }
-        case .activeOverlay, .activeTextOverlay, .converting, .convertingText:
+        case .activeOverlay, .activeTextOverlay, .activeURLOverlay, .converting, .convertingText, .convertingURL:
             break
         }
     }
@@ -259,9 +307,20 @@ public struct DragSessionStateMachine: Sendable {
                 return
             }
             switch state {
-            case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger:
+            case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger:
                 state = .activeTextOverlay(text: rawText, centerPoint: mouseLocation, hoveredSlice: nil)
-            case .activeOverlay, .activeTextOverlay, .converting, .convertingText:
+            case .activeOverlay, .activeTextOverlay, .activeURLOverlay, .converting, .convertingText, .convertingURL:
+                break
+            }
+        case .url(let webURL):
+            guard WebURLClassifier.isValidWebURL(webURL) else {
+                state = .idle
+                return
+            }
+            switch state {
+            case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger:
+                state = .activeURLOverlay(url: webURL, centerPoint: mouseLocation, hoveredSlice: nil)
+            case .activeOverlay, .activeTextOverlay, .activeURLOverlay, .converting, .convertingText, .convertingURL:
                 break
             }
         }
@@ -273,7 +332,9 @@ public struct DragSessionStateMachine: Sendable {
             state = .converting(fileURLs: fileURLs, target: target)
         case .activeTextOverlay(let text, _, _):
             state = .convertingText(text: text, target: target)
-        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+        case .activeURLOverlay(let url, _, _):
+            state = .convertingURL(url: url, target: target)
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger, .converting, .convertingText, .convertingURL:
             break
         }
     }
@@ -284,7 +345,9 @@ public struct DragSessionStateMachine: Sendable {
             state = .draggingWithoutTrigger(fileURLs: fileURLs)
         case .activeTextOverlay(let text, _, _):
             state = .draggingTextWithoutTrigger(text: text)
-        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+        case .activeURLOverlay(let url, _, _):
+            state = .draggingURLWithoutTrigger(url: url)
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger, .converting, .convertingText, .convertingURL:
             break
         }
     }
@@ -297,7 +360,10 @@ public struct DragSessionStateMachine: Sendable {
         case .activeTextOverlay(let text, let centerPoint, _):
             let slice = geometry.hoveredSliceIndex(at: location, center: centerPoint, sliceCount: sliceCount)
             state = .activeTextOverlay(text: text, centerPoint: centerPoint, hoveredSlice: slice)
-        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+        case .activeURLOverlay(let url, let centerPoint, _):
+            let slice = geometry.hoveredSliceIndex(at: location, center: centerPoint, sliceCount: sliceCount)
+            state = .activeURLOverlay(url: url, centerPoint: centerPoint, hoveredSlice: slice)
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger, .converting, .convertingText, .convertingURL:
             break
         }
     }
@@ -328,9 +394,19 @@ public struct DragSessionStateMachine: Sendable {
             } else {
                 state = .idle
             }
-        case .draggingWithoutTrigger, .draggingTextWithoutTrigger:
+        case .activeURLOverlay(let url, let centerPoint, let hoveredSlice):
+            var finalIndex = hoveredSlice
+            if let loc = location, !availableSlices.isEmpty {
+                finalIndex = geometry.hoveredSliceIndex(at: loc, center: centerPoint, sliceCount: availableSlices.count) ?? hoveredSlice
+            }
+            if let index = finalIndex, index >= 0, index < availableSlices.count {
+                state = .convertingURL(url: url, target: availableSlices[index])
+            } else {
+                state = .idle
+            }
+        case .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger:
             state = .idle
-        case .idle, .converting, .convertingText:
+        case .idle, .converting, .convertingText, .convertingURL:
             break
         }
     }
@@ -345,18 +421,18 @@ public struct DragSessionStateMachine: Sendable {
 
     public var isOverlayActive: Bool {
         switch state {
-        case .activeOverlay, .activeTextOverlay:
+        case .activeOverlay, .activeTextOverlay, .activeURLOverlay:
             return true
-        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger, .converting, .convertingText, .convertingURL:
             return false
         }
     }
 
     public var isDragging: Bool {
         switch state {
-        case .draggingWithoutTrigger, .activeOverlay, .draggingTextWithoutTrigger, .activeTextOverlay:
+        case .draggingWithoutTrigger, .activeOverlay, .draggingTextWithoutTrigger, .activeTextOverlay, .draggingURLWithoutTrigger, .activeURLOverlay:
             return true
-        case .idle, .converting, .convertingText:
+        case .idle, .converting, .convertingText, .convertingURL:
             return false
         }
     }
@@ -365,7 +441,7 @@ public struct DragSessionStateMachine: Sendable {
         switch state {
         case .draggingWithoutTrigger(let urls), .activeOverlay(let urls, _, _), .converting(let urls, _):
             return urls
-        case .idle, .draggingTextWithoutTrigger, .activeTextOverlay, .convertingText:
+        case .idle, .draggingTextWithoutTrigger, .activeTextOverlay, .convertingText, .draggingURLWithoutTrigger, .activeURLOverlay, .convertingURL:
             return []
         }
     }
@@ -378,23 +454,25 @@ public struct DragSessionStateMachine: Sendable {
             return .files(urls)
         case .draggingTextWithoutTrigger(let text), .activeTextOverlay(let text, _, _), .convertingText(let text, _):
             return .text(text)
+        case .draggingURLWithoutTrigger(let url), .activeURLOverlay(let url, _, _), .convertingURL(let url, _):
+            return .url(url)
         }
     }
 
     public var hoveredSliceIndex: Int? {
         switch state {
-        case .activeOverlay(_, _, let slice), .activeTextOverlay(_, _, let slice):
+        case .activeOverlay(_, _, let slice), .activeTextOverlay(_, _, let slice), .activeURLOverlay(_, _, let slice):
             return slice
-        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger, .converting, .convertingText, .convertingURL:
             return nil
         }
     }
 
     public var centerPoint: CGPoint? {
         switch state {
-        case .activeOverlay(_, let center, _), .activeTextOverlay(_, let center, _):
+        case .activeOverlay(_, let center, _), .activeTextOverlay(_, let center, _), .activeURLOverlay(_, let center, _):
             return center
-        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .converting, .convertingText:
+        case .idle, .draggingWithoutTrigger, .draggingTextWithoutTrigger, .draggingURLWithoutTrigger, .converting, .convertingText, .convertingURL:
             return nil
         }
     }

@@ -119,7 +119,7 @@ public struct PipelineBuilderHelper: Sendable {
         let remainingActions = PipelineAction.allCases.filter { !existingActions.contains($0) }
 
         if currentSteps.isEmpty {
-            let categories = sourceCategories.isEmpty ? [SourceCategory.image, .pdf, .video, .text] : sourceCategories
+            let categories = sourceCategories.isEmpty ? [SourceCategory.image, .pdf, .video, .text, .url] : sourceCategories
             var seen = Set<TargetFormat>()
             var formats: [TargetFormat] = []
             for cat in categories {
@@ -169,7 +169,7 @@ public struct PipelineBuilderHelper: Sendable {
 
         case .convert(let target, _):
             let category = target.correspondingSourceCategory
-            let formats = category.defaultTargetFormats.filter { $0 != target }
+            let formats = category == .unknown ? [] : category.defaultTargetFormats.filter { $0 != target }
             return CompatibleNextOptions(
                 allowedFormats: formats,
                 allowedActions: remainingActions,
@@ -218,7 +218,11 @@ public struct PipelineBuilderHelper: Sendable {
             switch step.kind {
             case .convert(let target, let saveOutput):
                 if saveOutput {
-                    parts.append("Saves \(target.displayName) next to original file")
+                    if sourceCategories == [.url] {
+                        parts.append("Saves \(target.displayName) to output folder")
+                    } else {
+                        parts.append("Saves \(target.displayName) next to original file")
+                    }
                 } else {
                     parts.append("Converts to \(target.displayName) (temporary)")
                 }
@@ -290,11 +294,17 @@ public struct PipelineBuilderHelper: Sendable {
             || trimmed.contains("{text}")
             || trimmed.contains("$LEMONIN_TEXT")
             || trimmed.contains("${LEMONIN_TEXT}")
+            || trimmed.contains("{url}")
+            || trimmed.contains("{domain}")
+            || trimmed.contains("$LEMONIN_URL")
+            || trimmed.contains("${LEMONIN_URL}")
+            || trimmed.contains("$LEMONIN_DOMAIN")
+            || trimmed.contains("${LEMONIN_DOMAIN}")
         if !hasInputPlaceholder {
             return CommandValidationResult(
                 isValid: false,
                 isMissingInput: true,
-                warningMessage: "Missing {input}: add {input}, {text}, or $LEMONIN_TEXT so Lemonin knows where to pass the dragged file or text."
+                warningMessage: "Missing {input}: add {input}, {text}, {url}, or $LEMONIN_TEXT / $LEMONIN_URL so Lemonin knows where to pass the dragged file, text, or URL."
             )
         }
         let expanded = expandCommandArguments(in: trimmed, arguments: "")
@@ -302,7 +312,7 @@ public struct PipelineBuilderHelper: Sendable {
             return CommandValidationResult(
                 isValid: false,
                 isMissingInput: false,
-                warningMessage: "Unsafe quoted \(embedded): use \(embedded) as a standalone unquoted token, or use \"$LEMONIN_TEXT\" inside quoted strings."
+                warningMessage: "Unsafe quoted \(embedded): use \(embedded) as a standalone unquoted token, or use \"$LEMONIN_TEXT\" / \"$LEMONIN_URL\" inside quoted strings."
             )
         }
         return CommandValidationResult(
@@ -348,10 +358,12 @@ extension TargetFormat {
             return .pdf
         case .m4a, .mp4, .gif:
             return .video
-        case .webp, .jpeg, .png, .heic, .tiff:
+        case .webp, .jpeg, .png, .heic, .tiff, .qrCode:
             return .image
-        case .txt, .md:
+        case .txt, .md, .cleanURL:
             return .text
+        case .webloc, .download:
+            return .unknown
         }
     }
 }

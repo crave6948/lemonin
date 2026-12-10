@@ -136,6 +136,11 @@ public final class ClipboardConverter: Sendable {
             return preferences.enabledSlices(for: .text).filter { target in
                 engine.canConvert(from: syntheticTextURL, to: target)
             }
+        case .webURL(let url):
+            guard WebURLClassifier.isValidWebURL(url) else { return [] }
+            return preferences.enabledSlices(for: .url).filter { target in
+                engine.canConvert(from: url, to: target)
+            }
         case .empty:
             return []
         }
@@ -154,6 +159,9 @@ public final class ClipboardConverter: Sendable {
         case .plainText(let text):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
             return preferences.enabledPipelines(for: .text)
+        case .webURL(let url):
+            guard WebURLClassifier.isValidWebURL(url) else { return [] }
+            return preferences.enabledPipelines(for: .url)
         case .empty:
             return []
         }
@@ -188,6 +196,27 @@ public final class ClipboardConverter: Sendable {
                 return try await engine.execute(
                     pipeline: pipeline,
                     sourceURL: staged.fileURL,
+                    destinationFolder: effectiveDestination,
+                    isSourcePersistent: false,
+                    clipboardManager: clipboardManager
+                )
+            } catch let pError as PipelineError {
+                throw pError
+            } catch {
+                throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+            }
+
+        case .webURL(let url):
+            guard WebURLClassifier.isValidWebURL(url) else {
+                throw ClipboardConversionError.emptyClipboard
+            }
+
+            let effectiveDestination = destinationFolder ?? preferences.configuredOutputFolderURL
+
+            do {
+                return try await engine.execute(
+                    pipeline: pipeline,
+                    sourceURL: url,
                     destinationFolder: effectiveDestination,
                     isSourcePersistent: false,
                     clipboardManager: clipboardManager
@@ -388,6 +417,40 @@ public final class ClipboardConverter: Sendable {
                     destinationFolder: effectiveDestination
                 )
                 return ConversionResult(sourceURL: staged.fileURL, outputURL: outputURL, isSourcePersistent: false)
+            } catch let error as ConversionError {
+                switch error {
+                case .corruptedInputFile:
+                    throw ClipboardConversionError.corruptedData
+                default:
+                    throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+                }
+            } catch {
+                throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+            }
+
+        case .webURL(let url):
+            guard WebURLClassifier.isValidWebURL(url) else {
+                throw ClipboardConversionError.emptyClipboard
+            }
+
+            if target == .cleanURL {
+                do {
+                    let cleaned = try engine.cleanAndCopyURL(url, clipboardManager: clipboardManager)
+                    return ConversionResult(sourceURL: url, outputURL: cleaned, isSourcePersistent: false)
+                } catch {
+                    throw ClipboardConversionError.conversionFailed(error.localizedDescription)
+                }
+            }
+
+            let effectiveDestination = destinationFolder ?? preferences.configuredOutputFolderURL
+
+            do {
+                let outputURL = try await engine.convert(
+                    from: url,
+                    to: target,
+                    destinationFolder: effectiveDestination
+                )
+                return ConversionResult(sourceURL: url, outputURL: outputURL, isSourcePersistent: false)
             } catch let error as ConversionError {
                 switch error {
                 case .corruptedInputFile:

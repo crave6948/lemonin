@@ -116,6 +116,10 @@ final class LemoninTestRunner {
             try await AccessibilityPermissionGatingTests.runAll()
         }
 
+        await runAsyncSuite("URLSupport") {
+            try await URLSupportTests.runAll()
+        }
+
         if ProcessInfo.processInfo.environment["ENABLE_REAL_SAMPLES"] == "1" {
             await runAsyncSuite("RealFileSampleTests") {
                 try await RealFileSampleTests.runAll()

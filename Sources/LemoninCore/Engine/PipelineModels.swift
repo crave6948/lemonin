@@ -602,8 +602,60 @@ extension ConversionPipeline {
         shellInterpreter: "/bin/zsh"
     )
 
+    public static let urlQrToClipboard = ConversionPipeline(
+        id: "url-qr-to-clipboard",
+        name: "URL -> QR Code to Clipboard",
+        icon: "qrcode",
+        description: "Generates a QR Code PNG from the URL in temp storage and copies it to clipboard.",
+        supportedSources: [.url],
+        steps: [
+            .convert(target: .qrCode, saveOutput: false),
+            .action(.copyToClipboard)
+        ],
+        isEnabled: false
+    )
+
+    public static let urlCleanToClipboard = ConversionPipeline(
+        id: "url-clean-to-clipboard",
+        name: "Clean URL to Clipboard",
+        icon: "sparkles",
+        description: "Strips tracking parameters (utm_*, fbclid, gclid, si, etc.) and copies the clean URL to clipboard.",
+        supportedSources: [.url],
+        steps: [
+            .convert(target: .cleanURL, saveOutput: false),
+            .action(.copyToClipboard)
+        ],
+        isEnabled: false
+    )
+
+    public static let urlYtDlpMp4 = ConversionPipeline(
+        id: "url-yt-dlp-mp4",
+        name: "URL -> MP4 (yt-dlp)",
+        icon: "film",
+        description: "Downloads video from URL as MP4 using yt-dlp (requires yt-dlp installed).",
+        supportedSources: [.url],
+        steps: [
+            .runCommand(
+                config: CommandStepConfig(
+                    command: "yt-dlp --no-playlist -f 'bv*+ba/b' --merge-output-format mp4 --remux-video mp4 -o {output} -- {url}",
+                    customArguments: "",
+                    isDirectOutput: false,
+                    expectedOutputPath: "{filename}.mp4",
+                    workingDirectory: nil,
+                    onErrorCommand: nil,
+                    outputMode: .file
+                )
+            )
+        ],
+        isEnabled: false,
+        shellInterpreter: "/bin/zsh"
+    )
+
     public static let defaultPresets: [ConversionPipeline] = [
-        .videoRebuild
+        .videoRebuild,
+        .urlQrToClipboard,
+        .urlCleanToClipboard,
+        .urlYtDlpMp4
     ]
 }
 

@@ -4,6 +4,7 @@ import Foundation
 public enum ClipboardContent: Sendable, Equatable {
     case fileURLs([URL])
     case rawImageData(Data)
+    case webURL(URL)
     case plainText(String)
     case empty
 }
@@ -77,8 +78,16 @@ public final class SystemClipboardManager: ClipboardManaging {
             return .rawImageData(pngData)
         }
 
+        if let anyURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
+           let firstWebURL = anyURLs.first(where: { WebURLClassifier.isValidWebURL($0) }) {
+            return .webURL(firstWebURL)
+        }
+
         if let rawText = pasteboard.string(forType: .string),
            !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let parsedURL = WebURLClassifier.parseWebURL(from: rawText) {
+                return .webURL(parsedURL)
+            }
             return .plainText(rawText)
         }
 

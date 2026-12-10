@@ -663,6 +663,7 @@ public struct PipelineBuilderSheet: View {
         case .pdf: return "doc.richtext"
         case .video: return "film"
         case .text: return "doc.plaintext"
+        case .url: return "link"
         case .unknown: return "questionmark.circle"
         }
     }
@@ -759,7 +760,7 @@ public struct CommandStepBuilderSheet: View {
 
     private static let placeholders = [
         "{input}", "{output}", "{filename}", "{ext}",
-        "{dir}", "{text}", "$LEMONIN_TEXT", "{arguments}"
+        "{dir}", "{text}", "\"$LEMONIN_TEXT\"", "{url}", "{domain}", "\"$LEMONIN_URL\"", "{arguments}"
     ]
 
     public init(existingConfig: CommandStepConfig? = nil, onSave: @escaping (CommandStepConfig) -> Void) {

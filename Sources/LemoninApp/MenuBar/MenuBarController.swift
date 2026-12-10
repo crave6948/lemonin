@@ -118,25 +118,47 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                 let submenu = NSMenu(title: entry.title)
                 submenu.autoenablesItems = false
 
-                let openItem = NSMenuItem(
-                    title: entry.openTitle,
-                    action: entry.fileExists ? #selector(openHistoryFileAction(_:)) : nil,
-                    keyEquivalent: ""
-                )
-                openItem.target = self
-                openItem.representedObject = entry.outputURL
-                openItem.isEnabled = entry.fileExists
-                submenu.addItem(openItem)
+                if let copyText = entry.copyOutputText {
+                    let copyItem = NSMenuItem(
+                        title: "Copy Cleaned URL",
+                        action: #selector(copyHistoryOutputTextAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    copyItem.target = self
+                    copyItem.representedObject = copyText
+                    submenu.addItem(copyItem)
+                } else {
+                    let openItem = NSMenuItem(
+                        title: entry.openTitle,
+                        action: entry.fileExists ? #selector(openHistoryFileAction(_:)) : nil,
+                        keyEquivalent: ""
+                    )
+                    openItem.target = self
+                    openItem.representedObject = entry.outputURL
+                    openItem.isEnabled = entry.fileExists
+                    submenu.addItem(openItem)
 
-                let revealItem = NSMenuItem(
-                    title: entry.revealTitle,
-                    action: entry.fileExists ? #selector(revealHistoryFileAction(_:)) : nil,
-                    keyEquivalent: ""
-                )
-                revealItem.target = self
-                revealItem.representedObject = entry.outputURL
-                revealItem.isEnabled = entry.fileExists
-                submenu.addItem(revealItem)
+                    let revealItem = NSMenuItem(
+                        title: entry.revealTitle,
+                        action: entry.fileExists ? #selector(revealHistoryFileAction(_:)) : nil,
+                        keyEquivalent: ""
+                    )
+                    revealItem.target = self
+                    revealItem.representedObject = entry.outputURL
+                    revealItem.isEnabled = entry.fileExists
+                    submenu.addItem(revealItem)
+                }
+
+                if let sourceWebURL = entry.openSourceURL {
+                    let openURLItem = NSMenuItem(
+                        title: "Open Original URL",
+                        action: #selector(openHistorySourceURLAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    openURLItem.target = self
+                    openURLItem.representedObject = sourceWebURL
+                    submenu.addItem(openURLItem)
+                }
 
                 submenu.addItem(NSMenuItem.separator())
 
@@ -338,6 +360,17 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         _ = ConversionHistoryActionHelper.revealHistoryItem(outputURL: url, workspaceManager: workspaceManager)
     }
 
+    @objc public func openHistorySourceURLAction(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL,
+              WebURLClassifier.isValidWebURL(url) else { return }
+        _ = workspaceManager.open(url)
+    }
+
+    @objc public func copyHistoryOutputTextAction(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        try? clipboardConverter.clipboardManager.copy(text: text)
+    }
+
     @objc public func clearHistoryAction() {
         ConversionHistoryActionHelper.clearHistory(using: historyManager)
         if let menu = statusItem.menu {
@@ -401,7 +434,14 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             do {
                 let result = try await clipboardConverter.convert(to: target, destinationFolder: nil)
                 if !result.outputURLs.isEmpty {
-                    if !result.isSourcePersistent {
+                    if WebURLClassifier.isValidWebURL(result.sourceURL) {
+                        recordLastConversion(
+                            sourceURLs: [result.sourceURL],
+                            sourceName: result.sourceURL.host ?? result.sourceURL.absoluteString,
+                            outputURL: result.outputURL,
+                            conversionKind: .format(target)
+                        )
+                    } else if !result.isSourcePersistent {
                         recordLastConversion(
                             sourceURLs: [],
                             sourceName: result.sourceURL.lastPathComponent,
@@ -450,12 +490,21 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             do {
                 let result = try await clipboardConverter.execute(pipeline: pipeline, destinationFolder: nil)
                 if let firstSaved = result.savedOutputURLs.first {
-                    let persistentSourceURLs = FileManager.default.fileExists(atPath: result.sourceURL.path)
-                        ? [result.sourceURL]
-                        : []
+                    let persistentSourceURLs: [URL]
+                    let sourceName: String
+                    if WebURLClassifier.isValidWebURL(result.sourceURL) {
+                        persistentSourceURLs = [result.sourceURL]
+                        sourceName = result.sourceURL.host ?? result.sourceURL.absoluteString
+                    } else if FileManager.default.fileExists(atPath: result.sourceURL.path) {
+                        persistentSourceURLs = [result.sourceURL]
+                        sourceName = result.sourceURL.lastPathComponent
+                    } else {
+                        persistentSourceURLs = []
+                        sourceName = result.sourceURL.lastPathComponent
+                    }
                     recordLastConversion(
                         sourceURLs: persistentSourceURLs,
-                        sourceName: result.sourceURL.lastPathComponent,
+                        sourceName: sourceName,
                         outputURL: firstSaved,
                         conversionKind: .pipeline(id: pipeline.id, name: pipeline.name)
                     )
@@ -509,7 +558,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func openOutputFolderAction() {
-        let folderURL = preferences.resolveDestinationFolder(for: lastConversion?.outputURL)
+        let localSource = (lastConversion?.outputURL.isFileURL == true) ? lastConversion?.outputURL : nil
+        let folderURL = preferences.resolveDestinationFolder(for: localSource)
         if FileManager.default.fileExists(atPath: folderURL.path) {
             _ = workspaceManager.open(folderURL)
         } else {

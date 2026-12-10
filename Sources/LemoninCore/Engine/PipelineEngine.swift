@@ -50,8 +50,11 @@ public struct PipelineEngine: Sendable {
         guard !pipeline.steps.isEmpty else {
             throw PipelineError.emptyPipeline
         }
-        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
-            throw PipelineError.sourceFileNotFound(sourceURL)
+        let isWebURLSource = WebURLClassifier.isValidWebURL(sourceURL)
+        if !isWebURLSource {
+            guard sourceURL.isFileURL, FileManager.default.fileExists(atPath: sourceURL.path) else {
+                throw PipelineError.sourceFileNotFound(sourceURL)
+            }
         }
 
         let activeClipboard: any ClipboardManaging
@@ -71,7 +74,7 @@ public struct PipelineEngine: Sendable {
         let persistentFolder: URL
         if let destinationFolder {
             persistentFolder = destinationFolder
-        } else if isSourcePersistent {
+        } else if isSourcePersistent && !isWebURLSource {
             persistentFolder = sourceURL.deletingLastPathComponent()
         } else {
             persistentFolder = await MainActor.run { AppPreferences.shared.configuredOutputFolderURL }
@@ -89,12 +92,22 @@ public struct PipelineEngine: Sendable {
         var temporaryFiles: [URL] = []
         var savedOutputs: [URL] = []
         var currentURL = sourceURL
-        var isCurrentPersistent = isSourcePersistent
+        var isCurrentPersistent = isSourcePersistent && !isWebURLSource
         var hasActiveArtifact = true
         var producedText: String? = nil
+        let sourceWebURL: URL? = isWebURLSource ? sourceURL : nil
+        var isCurrentWebURLArtifact = isWebURLSource
 
         defer {
             try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        if isWebURLSource {
+            let stagedURLFile = tempDir.appendingPathComponent("\(URLConverter.safeBaseName(for: sourceURL)).txt")
+            try Data(sourceURL.absoluteString.utf8).write(to: stagedURLFile, options: .atomic)
+            temporaryFiles.append(stagedURLFile)
+            currentURL = stagedURLFile
+            producedText = sourceURL.absoluteString
         }
 
         for (index, step) in pipeline.steps.enumerated() {
@@ -115,8 +128,9 @@ public struct PipelineEngine: Sendable {
                 let targetDestFolder: URL = saveOutput ? persistentFolder : tempDir
 
                 do {
+                    let convertInputURL = isCurrentWebURLArtifact ? (sourceWebURL ?? currentURL) : currentURL
                     let outputURL = try await conversionEngine.convert(
-                        from: currentURL,
+                        from: convertInputURL,
                         to: targetFormat,
                         destinationFolder: targetDestFolder
                     )
@@ -129,6 +143,7 @@ public struct PipelineEngine: Sendable {
                         isCurrentPersistent = false
                     }
                     currentURL = outputURL
+                    isCurrentWebURLArtifact = false
                     hasActiveArtifact = true
                     producedText = nil
                 } catch is CancellationError {
@@ -204,7 +219,7 @@ public struct PipelineEngine: Sendable {
                         throw PipelineError.stepFailed(
                             stepIndex: index,
                             stepDescription: step.displayName,
-                            underlyingReason: "Placeholder \(embedded) cannot be embedded inside a quoted string; use standalone \(embedded) or \"$LEMONIN_TEXT\"."
+                            underlyingReason: "Placeholder \(embedded) cannot be embedded inside a quoted string; use standalone \(embedded) or \"$LEMONIN_TEXT\" / \"$LEMONIN_URL\"."
                         )
                     }
                 }
@@ -216,6 +231,18 @@ public struct PipelineEngine: Sendable {
                 let effectiveDirURL = isCurrentPersistent ? currentURL.deletingLastPathComponent() : persistentFolder
 
                 let textCheckTemplates = [trimmedCommand, trimmedArgs, expandedCommand, trimmedOnError, expandedOnError]
+                let usesURLPlaceholder = textCheckTemplates.contains {
+                    $0.contains("{url}") || $0.contains("{domain}")
+                        || $0.contains("LEMONIN_URL") || $0.contains("LEMONIN_DOMAIN")
+                }
+                if usesURLPlaceholder && sourceWebURL == nil {
+                    throw PipelineError.stepFailed(
+                        stepIndex: index,
+                        stepDescription: step.displayName,
+                        underlyingReason: "Cannot resolve {url}/{domain}: pipeline input is not a web URL."
+                    )
+                }
+
                 let usesTextPlaceholder = textCheckTemplates.contains { $0.contains("{text}") }
                 let usesLemoninTextEnv = textCheckTemplates.contains { $0.contains("LEMONIN_TEXT") }
 
@@ -277,13 +304,15 @@ public struct PipelineEngine: Sendable {
                             currentURL: currentURL,
                             outputURL: expectedFileURL,
                             effectiveDirURL: effectiveDirURL,
-                            resolvedText: resolvedText
+                            resolvedText: resolvedText,
+                            sourceWebURL: sourceWebURL
                         )
 
                         let resolvedCmd = resolveCommandPlaceholdersForExecution(
                             in: trimmedCommand,
                             arguments: trimmedArgs,
-                            hasResolvedText: resolvedText != nil
+                            hasResolvedText: resolvedText != nil,
+                            hasSourceWebURL: sourceWebURL != nil
                         )
 
                         let procResult = try await executeShellCommandStep(
@@ -295,6 +324,7 @@ public struct PipelineEngine: Sendable {
                             onErrorCommand: trimmedOnError.isEmpty ? nil : trimmedOnError,
                             customArguments: trimmedArgs,
                             hasResolvedText: resolvedText != nil,
+                            hasSourceWebURL: sourceWebURL != nil,
                             stepIndex: index,
                             stepDescription: step.displayName
                         )
@@ -315,6 +345,7 @@ public struct PipelineEngine: Sendable {
                         currentURL = expectedFileURL
                         savedOutputs.append(expectedFileURL)
                         isCurrentPersistent = true
+                        isCurrentWebURLArtifact = false
                         hasActiveArtifact = true
                         producedText = nil
                     } else {
@@ -368,13 +399,15 @@ public struct PipelineEngine: Sendable {
                             currentURL: currentURL,
                             outputURL: tempOutputURL,
                             effectiveDirURL: effectiveDirURL,
-                            resolvedText: resolvedText
+                            resolvedText: resolvedText,
+                            sourceWebURL: sourceWebURL
                         )
 
                         let resolvedCmd = resolveCommandPlaceholdersForExecution(
                             in: trimmedCommand,
                             arguments: trimmedArgs,
-                            hasResolvedText: resolvedText != nil
+                            hasResolvedText: resolvedText != nil,
+                            hasSourceWebURL: sourceWebURL != nil
                         )
 
                         _ = try await executeShellCommandStep(
@@ -386,6 +419,7 @@ public struct PipelineEngine: Sendable {
                             onErrorCommand: trimmedOnError.isEmpty ? nil : trimmedOnError,
                             customArguments: trimmedArgs,
                             hasResolvedText: resolvedText != nil,
+                            hasSourceWebURL: sourceWebURL != nil,
                             stepIndex: index,
                             stepDescription: step.displayName
                         )
@@ -419,6 +453,7 @@ public struct PipelineEngine: Sendable {
                         currentURL = finalDestination
                         savedOutputs.append(finalDestination)
                         isCurrentPersistent = true
+                        isCurrentWebURLArtifact = false
                         hasActiveArtifact = true
                         producedText = nil
                     }
@@ -437,13 +472,15 @@ public struct PipelineEngine: Sendable {
                         currentURL: currentURL,
                         outputURL: currentURL,
                         effectiveDirURL: effectiveDirURL,
-                        resolvedText: resolvedText
+                        resolvedText: resolvedText,
+                        sourceWebURL: sourceWebURL
                     )
 
                     let resolvedCmd = resolveCommandPlaceholdersForExecution(
                         in: trimmedCommand,
                         arguments: trimmedArgs,
-                        hasResolvedText: resolvedText != nil
+                        hasResolvedText: resolvedText != nil,
+                        hasSourceWebURL: sourceWebURL != nil
                     )
 
                     let procResult = try await executeShellCommandStep(
@@ -455,6 +492,7 @@ public struct PipelineEngine: Sendable {
                         onErrorCommand: trimmedOnError.isEmpty ? nil : trimmedOnError,
                         customArguments: trimmedArgs,
                         hasResolvedText: resolvedText != nil,
+                        hasSourceWebURL: sourceWebURL != nil,
                         stepIndex: index,
                         stepDescription: step.displayName
                     )
@@ -521,6 +559,7 @@ public struct PipelineEngine: Sendable {
                         currentURL = stdoutFileURL
                         temporaryFiles.append(stdoutFileURL)
                         isCurrentPersistent = false
+                        isCurrentWebURLArtifact = false
                         hasActiveArtifact = true
                         producedText = decodedStdout
 
@@ -578,6 +617,7 @@ public struct PipelineEngine: Sendable {
 
                         currentURL = resolvedURL
                         isCurrentPersistent = true
+                        isCurrentWebURLArtifact = false
                         hasActiveArtifact = true
                         producedText = nil
 
@@ -601,6 +641,7 @@ public struct PipelineEngine: Sendable {
                         currentURL = finalDestination
                         savedOutputs.append(finalDestination)
                         isCurrentPersistent = true
+                        isCurrentWebURLArtifact = false
                         hasActiveArtifact = true
                         producedText = nil
 
@@ -650,13 +691,15 @@ public struct PipelineEngine: Sendable {
                         currentURL: currentURL,
                         outputURL: currentURL,
                         effectiveDirURL: effectiveDirURL,
-                        resolvedText: resolvedText
+                        resolvedText: resolvedText,
+                        sourceWebURL: sourceWebURL
                     )
 
                     let resolvedCmd = resolveCommandPlaceholdersForExecution(
                         in: trimmedCommand,
                         arguments: trimmedArgs,
-                        hasResolvedText: resolvedText != nil
+                        hasResolvedText: resolvedText != nil,
+                        hasSourceWebURL: sourceWebURL != nil
                     )
 
                     _ = try await executeShellCommandStep(
@@ -668,11 +711,13 @@ public struct PipelineEngine: Sendable {
                         onErrorCommand: trimmedOnError.isEmpty ? nil : trimmedOnError,
                         customArguments: trimmedArgs,
                         hasResolvedText: resolvedText != nil,
+                        hasSourceWebURL: sourceWebURL != nil,
                         stepIndex: index,
                         stepDescription: step.displayName
                     )
 
                     isCurrentPersistent = false
+                    isCurrentWebURLArtifact = false
                     hasActiveArtifact = false
                     producedText = nil
                 }
@@ -785,7 +830,8 @@ public struct PipelineEngine: Sendable {
         currentURL: URL,
         outputURL: URL,
         effectiveDirURL: URL,
-        resolvedText: String?
+        resolvedText: String?,
+        sourceWebURL: URL? = nil
     ) -> [String: String] {
         var env = base
         if hasActiveArtifact {
@@ -804,6 +850,13 @@ public struct PipelineEngine: Sendable {
         } else {
             env.removeValue(forKey: "LEMONIN_TEXT")
         }
+        if let sourceWebURL {
+            env["LEMONIN_URL"] = sourceWebURL.absoluteString
+            env["LEMONIN_DOMAIN"] = sourceWebURL.host ?? ""
+        } else {
+            env.removeValue(forKey: "LEMONIN_URL")
+            env.removeValue(forKey: "LEMONIN_DOMAIN")
+        }
         return env
     }
 
@@ -816,6 +869,7 @@ public struct PipelineEngine: Sendable {
         onErrorCommand: String?,
         customArguments: String,
         hasResolvedText: Bool,
+        hasSourceWebURL: Bool = false,
         stepIndex: Int,
         stepDescription: String
     ) async throws -> ShellProcessResult {
@@ -834,7 +888,8 @@ public struct PipelineEngine: Sendable {
                     let resolvedOnErr = resolveCommandPlaceholdersForExecution(
                         in: onErr,
                         arguments: customArguments,
-                        hasResolvedText: hasResolvedText
+                        hasResolvedText: hasResolvedText,
+                        hasSourceWebURL: hasSourceWebURL
                     )
                     _ = try? await runShellProcessDetailed(
                         interpreter: interpreter,
@@ -970,7 +1025,7 @@ private enum ScanContext {
 }
 
 private let commandPlaceholderTokens: [(token: String, scalars: [UnicodeScalar])] = [
-    "{input}", "{output}", "{filename}", "{ext}", "{dir}", "{text}"
+    "{input}", "{output}", "{filename}", "{ext}", "{dir}", "{text}", "{url}", "{domain}"
 ].map { ($0, Array($0.unicodeScalars)) }
 
 private func startsWithScalars(_ scalars: [UnicodeScalar], at index: Int, prefix: [UnicodeScalar]) -> Bool {
@@ -1404,7 +1459,8 @@ private func replacePlaceholdersSinglePass(
 public func resolveCommandPlaceholdersForExecution(
     in template: String,
     arguments: String,
-    hasResolvedText: Bool = true
+    hasResolvedText: Bool = true,
+    hasSourceWebURL: Bool = false
 ) -> String {
     let working = expandCommandArguments(in: template, arguments: arguments)
 
@@ -1417,6 +1473,10 @@ public func resolveCommandPlaceholdersForExecution(
     ]
     if hasResolvedText {
         tokenMap["{text}"] = "\"$LEMONIN_TEXT\""
+    }
+    if hasSourceWebURL {
+        tokenMap["{url}"] = "\"$LEMONIN_URL\""
+        tokenMap["{domain}"] = "\"$LEMONIN_DOMAIN\""
     }
 
     let scan = scanCommandTemplate(working, replacements: tokenMap)
@@ -1432,7 +1492,8 @@ public func resolveCommandPlaceholders(
     outputURL: URL,
     arguments: String,
     directoryURL: URL? = nil,
-    resolvedText: String? = nil
+    resolvedText: String? = nil,
+    sourceWebURL: URL? = nil
 ) -> String {
     let filename = currentURL.deletingPathExtension().lastPathComponent
     let ext = currentURL.pathExtension
@@ -1455,6 +1516,10 @@ public func resolveCommandPlaceholders(
     ]
     if let resolvedText {
         tokenMap["{text}"] = shellEscape(resolvedText)
+    }
+    if let sourceWebURL {
+        tokenMap["{url}"] = shellEscape(sourceWebURL.absoluteString)
+        tokenMap["{domain}"] = shellEscape(sourceWebURL.host ?? "")
     }
 
     let scan = scanCommandTemplate(working, replacements: tokenMap)
@@ -1488,7 +1553,7 @@ public func makeEnvironmentWithInjectedPath(
     baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
 ) -> [String: String] {
     var env = baseEnvironment
-    for key in ["LEMONIN_INPUT", "LEMONIN_OUTPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_DIR", "LEMONIN_TEXT"] {
+    for key in ["LEMONIN_INPUT", "LEMONIN_OUTPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_DIR", "LEMONIN_TEXT", "LEMONIN_URL", "LEMONIN_DOMAIN"] {
         env.removeValue(forKey: key)
     }
 
