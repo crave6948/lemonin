@@ -8,7 +8,8 @@ public struct ConversionEngine: Sendable {
         ImageConverter(),
         PDFConverter(),
         MediaConverter(),
-        TextConverter()
+        TextConverter(),
+        URLConverter()
     ], pdfConverter: PDFConverter? = nil) {
         self.converters = converters
         self.pdfConverter = pdfConverter ?? (converters.compactMap { $0 as? PDFConverter }.first ?? PDFConverter())
@@ -19,11 +20,21 @@ public struct ConversionEngine: Sendable {
     }
     
     public func availableTargets(for sourceURL: URL) -> [TargetFormat] {
+        let isWebURL = WebURLClassifier.isValidWebURL(sourceURL)
         let currentExt = sourceURL.pathExtension.lowercased()
         return TargetFormat.allCases.filter { target in
-            !target.matches(fileExtension: currentExt) &&
+            (isWebURL || !target.matches(fileExtension: currentExt)) &&
             converters.contains { $0.canConvert(from: sourceURL, to: target) }
         }
+    }
+
+    @MainActor
+    public func cleanAndCopyURL(
+        _ url: URL,
+        clipboardManager: (any ClipboardManaging)? = nil
+    ) throws -> URL {
+        let urlConverter = converters.compactMap { $0 as? URLConverter }.first ?? URLConverter()
+        return try urlConverter.cleanAndCopy(url: url, clipboardManager: clipboardManager)
     }
     
     public func convert(
@@ -31,8 +42,10 @@ public struct ConversionEngine: Sendable {
         to target: TargetFormat,
         destinationFolder: URL? = nil
     ) async throws -> URL {
-        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
-            throw ConversionError.sourceFileNotFound(sourceURL)
+        if !WebURLClassifier.isValidWebURL(sourceURL) {
+            guard sourceURL.isFileURL, FileManager.default.fileExists(atPath: sourceURL.path) else {
+                throw ConversionError.sourceFileNotFound(sourceURL)
+            }
         }
         
         guard let converter = converters.first(where: { $0.canConvert(from: sourceURL, to: target) }) else {

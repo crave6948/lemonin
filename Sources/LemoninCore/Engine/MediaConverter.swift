@@ -19,6 +19,7 @@ public struct MediaConverter: FormatConverter {
     }
     
     public func canConvert(from sourceURL: URL, to target: TargetFormat) -> Bool {
+        guard sourceURL.isFileURL else { return false }
         let ext = sourceURL.pathExtension.lowercased()
         if ext == "gif" {
             return target == .mp4

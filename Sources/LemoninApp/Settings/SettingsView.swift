@@ -905,6 +905,7 @@ public struct SettingsView: View {
                     Text("PDFs").tag(SourceCategory.pdf)
                     Text("Videos").tag(SourceCategory.video)
                     Text("Text").tag(SourceCategory.text)
+                    Text("URLs").tag(SourceCategory.url)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -913,6 +914,27 @@ public struct SettingsView: View {
             Text("Select and reorder conversion formats displayed in the radial lemon pie. Same-format or unsupported targets are hidden automatically.")
                 .font(.caption)
                 .foregroundColor(.secondary)
+
+            if viewModel.selectedCategory == .url {
+                HStack {
+                    Text("Markdown Link Format:")
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                    Picker("", selection: Binding(
+                        get: { preferences.urlMarkdownFormat },
+                        set: { preferences.urlMarkdownFormat = $0 }
+                    )) {
+                        ForEach(URLMarkdownFormat.allCases) { fmt in
+                            Text(fmt.displayName).tag(fmt)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
+                .cornerRadius(6)
+            }
 
             let currentSlices = preferences.enabledSlices(for: viewModel.selectedCategory)
             let allCandidates = viewModel.selectedCategory.allPossibleTargetFormats
@@ -930,9 +952,11 @@ public struct SettingsView: View {
                             Text(target.displayName)
                                 .fontWeight(.medium)
 
-                            Text("(\(target.fileExtension))")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                            if let badge = target.sliceBadgeLabel {
+                                Text("(\(badge))")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
 
                             Spacer()
 

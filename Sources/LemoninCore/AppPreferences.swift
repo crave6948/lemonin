@@ -20,6 +20,8 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         public static let recentConversions = "lemonin.preferences.recentConversions"
         public static let allowedSourceBundleIDs = "lemonin.preferences.allowedSourceBundleIDs"
         public static let triggerKeybindConfig = "lemonin.preferences.triggerKeybindConfig"
+        public static let urlMarkdownFormat = "lemonin.preferences.urlMarkdownFormat"
+        public static let seededPresetIDs = "lemonin.preferences.seededPresetIDs"
     }
 
     public init(
@@ -109,7 +111,7 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
     }
 
     public func resolveDestinationFolder(for sourceURL: URL? = nil) -> URL {
-        if saveInSameFolderAsSource, let sourceURL = sourceURL {
+        if saveInSameFolderAsSource, let sourceURL = sourceURL, sourceURL.isFileURL {
             let parentDir = sourceURL.deletingLastPathComponent()
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: parentDir.path, isDirectory: &isDir), isDir.boolValue {
@@ -130,6 +132,20 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         set {
             objectWillChange.send()
             defaults.set(newValue.rawValue, forKey: Key.radialMenuStyle)
+        }
+    }
+
+    public var urlMarkdownFormat: URLMarkdownFormat {
+        get {
+            guard let raw = defaults.string(forKey: Key.urlMarkdownFormat),
+                  let format = URLMarkdownFormat(rawValue: raw) else {
+                return .domainLabel
+            }
+            return format
+        }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue.rawValue, forKey: Key.urlMarkdownFormat)
         }
     }
 
@@ -337,8 +353,29 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         if loaded.isEmpty {
             seedDefaultPresets()
         } else {
+            let existingIDs = Set(loaded.map(\.id))
+            var seededIDs = Set(defaults.stringArray(forKey: Key.seededPresetIDs) ?? [])
+            var addedPresets: [ConversionPipeline] = []
+            let encoder = cleanJSONEncoder
+            for preset in ConversionPipeline.defaultPresets {
+                if existingIDs.contains(preset.id) {
+                    seededIDs.insert(preset.id)
+                } else if !seededIDs.contains(preset.id) {
+                    if let destURL = fileURL(for: preset.id) {
+                        do {
+                            let data = try encoder.encode(preset)
+                            try data.write(to: destURL, options: .atomic)
+                            addedPresets.append(preset)
+                            seededIDs.insert(preset.id)
+                        } catch {
+                            print("⚠️ Failed to seed new preset '\(preset.id)': \(error)")
+                        }
+                    }
+                }
+            }
+            defaults.set(Array(seededIDs).sorted(), forKey: Key.seededPresetIDs)
             objectWillChange.send()
-            self.pipelines = loaded
+            self.pipelines = loaded + addedPresets
         }
     }
 
@@ -355,6 +392,7 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
                 }
             }
         }
+        defaults.set(ConversionPipeline.defaultPresets.map(\.id).sorted(), forKey: Key.seededPresetIDs)
         objectWillChange.send()
         self.pipelines = ConversionPipeline.defaultPresets
     }
@@ -456,6 +494,7 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
             enabledSlices: slicesMap,
             allowedSourceBundleIDs: allowedSourceBundleIDs,
             triggerKeybindConfig: triggerKeybindConfig,
+            urlMarkdownFormat: urlMarkdownFormat,
             backupTimestamp: Date(),
             backupReason: reason
         )
@@ -476,6 +515,8 @@ public final class AppPreferences: ObservableObject, @unchecked Sendable {
         defaults.removeObject(forKey: Key.recentConversions)
         defaults.removeObject(forKey: Key.allowedSourceBundleIDs)
         defaults.removeObject(forKey: Key.triggerKeybindConfig)
+        defaults.removeObject(forKey: Key.urlMarkdownFormat)
+        defaults.removeObject(forKey: Key.seededPresetIDs)
         for cat in SourceCategory.allCases {
             defaults.removeObject(forKey: sliceKey(for: cat))
         }
@@ -525,6 +566,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
     public var enabledSlices: [String: [TargetFormat]]
     public var allowedSourceBundleIDs: [String]
     public var triggerKeybindConfig: TriggerKeybindConfig
+    public var urlMarkdownFormat: URLMarkdownFormat
     public var backupTimestamp: Date
     public var backupReason: String?
 
@@ -536,6 +578,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         enabledSlices: [String: [TargetFormat]],
         allowedSourceBundleIDs: [String] = [DragSessionStateMachine.finderBundleIdentifier],
         triggerKeybindConfig: TriggerKeybindConfig = .defaultShift,
+        urlMarkdownFormat: URLMarkdownFormat = .domainLabel,
         backupTimestamp: Date = Date(),
         backupReason: String? = nil
     ) {
@@ -546,6 +589,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         self.enabledSlices = enabledSlices
         self.allowedSourceBundleIDs = AppPreferences.normalizeAllowedSourceBundleIDs(allowedSourceBundleIDs)
         self.triggerKeybindConfig = triggerKeybindConfig
+        self.urlMarkdownFormat = urlMarkdownFormat
         self.backupTimestamp = backupTimestamp
         self.backupReason = backupReason
     }
@@ -559,6 +603,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         case enabledSlices
         case allowedSourceBundleIDs
         case triggerKeybindConfig
+        case urlMarkdownFormat
         case backupTimestamp
         case backupReason
     }
@@ -581,6 +626,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         let decodedAllowed = try container.decodeIfPresent([String].self, forKey: .allowedSourceBundleIDs) ?? []
         self.allowedSourceBundleIDs = AppPreferences.normalizeAllowedSourceBundleIDs(decodedAllowed)
         self.triggerKeybindConfig = (try? container.decodeIfPresent(TriggerKeybindConfig.self, forKey: .triggerKeybindConfig)) ?? .defaultShift
+        self.urlMarkdownFormat = (try? container.decodeIfPresent(URLMarkdownFormat.self, forKey: .urlMarkdownFormat)) ?? .domainLabel
         self.backupTimestamp = try container.decode(Date.self, forKey: .backupTimestamp)
         self.backupReason = try container.decodeIfPresent(String.self, forKey: .backupReason)
     }
@@ -594,6 +640,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         try container.encode(enabledSlices, forKey: .enabledSlices)
         try container.encode(allowedSourceBundleIDs, forKey: .allowedSourceBundleIDs)
         try container.encode(triggerKeybindConfig, forKey: .triggerKeybindConfig)
+        try container.encode(urlMarkdownFormat, forKey: .urlMarkdownFormat)
         try container.encode(backupTimestamp, forKey: .backupTimestamp)
         try container.encode(backupReason, forKey: .backupReason)
     }

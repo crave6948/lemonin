@@ -55,8 +55,14 @@ public final class ConversionHistoryManager: ObservableObject {
     public func record(_ item: ConversionHistoryItem) {
         var updated = items
 
+        let newKey = item.outputURL.isFileURL
+            ? item.outputURL.standardizedFileURL.path
+            : item.outputURL.absoluteString
         updated.removeAll { existing in
-            existing.outputURL.standardizedFileURL.path == item.outputURL.standardizedFileURL.path
+            let existingKey = existing.outputURL.isFileURL
+                ? existing.outputURL.standardizedFileURL.path
+                : existing.outputURL.absoluteString
+            return existingKey == newKey
         }
 
         updated.insert(item, at: 0)

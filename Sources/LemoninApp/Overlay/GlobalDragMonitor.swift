@@ -73,6 +73,7 @@ public final class GlobalDragMonitor: ObservableObject {
     private var baselineChangeCount: Int
     private var lastChangeCount: Int
     private var cachedPayload: DragPayload? = nil
+    private var activeURLTasks: [UUID: Task<Void, Never>] = [:]
     private var dragSourceApplication: NSRunningApplication? = nil
     private var triggerMatcher = TriggerKeyMatcher()
     package var isTriggerCurrentlyActive: Bool = false
@@ -221,6 +222,10 @@ public final class GlobalDragMonitor: ObservableObject {
         cancelPendingMouseUpGraceTask()
         pendingPermissionRefreshTask?.cancel()
         pendingPermissionRefreshTask = nil
+        for (_, task) in activeURLTasks {
+            task.cancel()
+        }
+        activeURLTasks.removeAll()
 
         if let observer = accessibilityNotificationObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
@@ -1111,6 +1116,13 @@ public final class GlobalDragMonitor: ObservableObject {
                 conversionEngine.canConvert(from: syntheticTextURL, to: target)
             }
             enabledPipelines = preferences.enabledPipelines(for: .text)
+
+        case .url(let webURL):
+            let configuredSlices = preferences.enabledSlices(for: .url)
+            availableFormats = configuredSlices.filter { target in
+                conversionEngine.canConvert(from: webURL, to: target)
+            }
+            enabledPipelines = preferences.enabledPipelines(for: .url)
         }
 
         var items: [LemonSliceItem] = availableFormats.map { .format($0) }
@@ -1139,6 +1151,8 @@ public final class GlobalDragMonitor: ObservableObject {
                         self.performConversion(urls: droppedURLs, target: target)
                     case .text(let rawText):
                         self.performTextConversion(text: rawText, target: target)
+                    case .url(let droppedWebURL):
+                        self.performURLConversion(url: droppedWebURL, target: target)
                     }
                 case .pipeline(let pipeline):
                     self.dismissOverlay(reason: .dropConfirmed(label: pipeline.name))
@@ -1148,6 +1162,8 @@ public final class GlobalDragMonitor: ObservableObject {
                         self.performPipeline(urls: droppedURLs, pipeline: pipeline)
                     case .text(let rawText):
                         self.performTextPipeline(text: rawText, pipeline: pipeline)
+                    case .url(let droppedWebURL):
+                        self.performURLPipeline(url: droppedWebURL, pipeline: pipeline)
                     }
                 case .pipelinesHub, .previousPage, .nextPage:
                     self.stateMachine.cancel()
@@ -1165,6 +1181,8 @@ public final class GlobalDragMonitor: ObservableObject {
                         self.performConversion(urls: droppedURLs, target: target)
                     case .text(let rawText):
                         self.performTextConversion(text: rawText, target: target)
+                    case .url(let droppedWebURL):
+                        self.performURLConversion(url: droppedWebURL, target: target)
                     }
                 case .mergePDF:
                     guard case .files(let droppedURLs) = droppedPayload, !droppedURLs.isEmpty else {
@@ -1188,6 +1206,8 @@ public final class GlobalDragMonitor: ObservableObject {
                         self.performPipeline(urls: droppedURLs, pipeline: pipeline)
                     case .text(let rawText):
                         self.performTextPipeline(text: rawText, pipeline: pipeline)
+                    case .url(let droppedWebURL):
+                        self.performURLPipeline(url: droppedWebURL, pipeline: pipeline)
                     }
                 case .previousPage, .nextPage, .custom:
                     self.stateMachine.cancel()
@@ -1271,6 +1291,103 @@ public final class GlobalDragMonitor: ObservableObject {
                 showConversionErrorAlert(errors: [(url: URL(fileURLWithPath: "/Text"), error: error)])
             }
         }
+    }
+
+    private func performURLConversion(url: URL, target: TargetFormat) {
+        let destinationFolder = preferences.configuredOutputFolderURL
+        let engine = conversionEngine
+        let taskID = UUID()
+        let task = Task { [weak self] in
+            defer {
+                if let self {
+                    self.activeURLTasks.removeValue(forKey: taskID)
+                    if case .convertingURL(let activeURL, let activeTarget) = self.stateMachine.state,
+                       activeURL == url, activeTarget == target {
+                        self.stateMachine.finishConverting()
+                    }
+                }
+            }
+
+            do {
+                if target == .cleanURL {
+                    let cleanedURL = try engine.cleanAndCopyURL(
+                        url,
+                        clipboardManager: SystemClipboardManager.shared
+                    )
+                    print("🍋 Cleaned dragged URL -> \(cleanedURL.absoluteString)")
+                    MenuBarController.shared?.recordLastConversion(
+                        sourceURLs: [url],
+                        sourceName: url.host ?? url.absoluteString,
+                        outputURL: cleanedURL,
+                        conversionKind: .format(target)
+                    )
+                } else {
+                    let outputURL = try await engine.convert(
+                        from: url,
+                        to: target,
+                        destinationFolder: destinationFolder
+                    )
+                    print("🍋 Converted dragged URL -> \(outputURL.lastPathComponent)")
+                    MenuBarController.shared?.recordLastConversion(
+                        sourceURLs: [url],
+                        sourceName: url.host ?? url.absoluteString,
+                        outputURL: outputURL,
+                        conversionKind: .format(target)
+                    )
+                }
+                SoundFeedback.shared.playSuccessSound()
+            } catch is CancellationError {
+                return
+            } catch {
+                print("❌ URL conversion error: \(error)")
+                self?.showConversionErrorAlert(errors: [(url: url, error: error)])
+            }
+        }
+        activeURLTasks[taskID] = task
+    }
+
+    private func performURLPipeline(url: URL, pipeline: ConversionPipeline) {
+        let destinationFolder = preferences.configuredOutputFolderURL
+        let engine = conversionEngine
+        let taskID = UUID()
+        let task = Task { [weak self] in
+            defer {
+                if let self {
+                    self.activeURLTasks.removeValue(forKey: taskID)
+                    if case .convertingURL(let activeURL, _) = self.stateMachine.state,
+                       activeURL == url {
+                        self.stateMachine.finishConverting()
+                    }
+                }
+            }
+
+            do {
+                let result = try await engine.execute(
+                    pipeline: pipeline,
+                    sourceURL: url,
+                    destinationFolder: destinationFolder,
+                    isSourcePersistent: false
+                )
+                print("🍋 Pipeline '\(pipeline.name)' executed for dragged URL")
+                if let firstSaved = result.savedOutputURLs.first {
+                    MenuBarController.shared?.recordLastConversion(
+                        sourceURLs: [url],
+                        sourceName: url.host ?? url.absoluteString,
+                        outputURL: firstSaved,
+                        conversionKind: .pipeline(id: pipeline.id, name: pipeline.name)
+                    )
+                }
+                SoundFeedback.shared.playSuccessSound()
+            } catch is CancellationError {
+                return
+            } catch PipelineError.executionCancelled {
+                return
+            } catch {
+                print("❌ URL pipeline execution failed: \(error.localizedDescription)")
+                self?.showConversionErrorAlert(errors: [(url: url, error: error)])
+            }
+        }
+        activeURLTasks[taskID] = task
     }
 
     private func performPipeline(urls: [URL], pipeline: ConversionPipeline) {
@@ -1477,7 +1594,12 @@ public final class GlobalDragMonitor: ObservableObject {
     private func showConversionErrorAlert(errors: [(url: URL, error: Error)]) {
         let alert = NSAlert()
         alert.messageText = "Lemonin: Conversion Incomplete"
-        let errorDetails = errors.map { "- \($0.url.lastPathComponent): \($0.error.localizedDescription)" }.joined(separator: "\n")
+        let errorDetails = errors.map { entry in
+            let label = WebURLClassifier.isValidWebURL(entry.url)
+                ? (entry.url.host ?? entry.url.absoluteString)
+                : entry.url.lastPathComponent
+            return "- \(label): \(entry.error.localizedDescription)"
+        }.joined(separator: "\n")
         alert.informativeText = "Could not convert the following file(s):\n\(errorDetails)"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "OK")

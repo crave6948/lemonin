@@ -170,8 +170,8 @@ struct TextConversionTests {
                 localFileURLs: [],
                 hasRawImageData: false,
                 plainText: "https://example.com/article"
-            ) == .text("https://example.com/article"),
-            "Remote link dragged from allowlisted browser must classify as .text"
+            ) == .url(URL(string: "https://example.com/article")!),
+            "Remote link dragged from allowlisted browser must classify as .url"
         )
 
         assert(

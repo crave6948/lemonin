@@ -51,7 +51,11 @@ public struct ConversionHistoryItem: Identifiable, Codable, Sendable, Equatable 
         timestamp: Date = Date()
     ) {
         self.id = id
-        self.sourceName = sourceURL.lastPathComponent
+        if WebURLClassifier.isValidWebURL(sourceURL) {
+            self.sourceName = sourceURL.host ?? sourceURL.absoluteString
+        } else {
+            self.sourceName = sourceURL.lastPathComponent
+        }
         self.sourceURLs = [sourceURL]
         self.outputURL = outputURL
         self.conversionKind = conversionKind
@@ -67,7 +71,13 @@ public struct ConversionHistoryItem: Identifiable, Codable, Sendable, Equatable 
         timestamp: Date = Date()
     ) {
         self.id = id
-        self.sourceName = sourceName ?? sourceURLs.first?.lastPathComponent ?? outputURL.lastPathComponent
+        if let explicitName = sourceName {
+            self.sourceName = explicitName
+        } else if let first = sourceURLs.first {
+            self.sourceName = WebURLClassifier.isValidWebURL(first) ? (first.host ?? first.absoluteString) : first.lastPathComponent
+        } else {
+            self.sourceName = outputURL.lastPathComponent
+        }
         self.sourceURLs = sourceURLs
         self.outputURL = outputURL
         self.conversionKind = conversionKind
@@ -98,6 +108,9 @@ public struct ConversionHistoryItem: Identifiable, Codable, Sendable, Equatable 
         if let conversionKind {
             return conversionKind
         }
+        if isWebURLOutput {
+            return .format(.cleanURL)
+        }
         let outputExt = outputURL.pathExtension.lowercased()
         if sourceURLs.count > 1 && outputExt == "pdf" {
             return .mergePDF
@@ -108,8 +121,15 @@ public struct ConversionHistoryItem: Identifiable, Codable, Sendable, Equatable 
         return nil
     }
 
+    public var isWebURLSource: Bool {
+        !sourceURLs.isEmpty && sourceURLs.allSatisfy { WebURLClassifier.isValidWebURL($0) }
+    }
+
     public func sourceFilesExist(fileManager: FileManager = .default) -> Bool {
         guard !sourceURLs.isEmpty else { return false }
+        if isWebURLSource {
+            return true
+        }
         return sourceURLs.allSatisfy { url in
             guard url.isFileURL else { return false }
             var isDir: ObjCBool = false
@@ -122,6 +142,9 @@ public struct ConversionHistoryItem: Identifiable, Codable, Sendable, Equatable 
     }
 
     public var targetExtension: String {
+        if WebURLClassifier.isValidWebURL(outputURL) {
+            return "URL"
+        }
         let ext = outputURL.pathExtension
         return ext.isEmpty ? "FILE" : ext.uppercased()
     }
@@ -151,7 +174,11 @@ public struct ConversionHistoryItem: Identifiable, Codable, Sendable, Equatable 
         return "\(string.prefix(prefixCount))…\(string.suffix(suffixCount))"
     }
 
+    public var isWebURLOutput: Bool {
+        WebURLClassifier.isValidWebURL(outputURL)
+    }
+
     public var fileExists: Bool {
-        FileManager.default.fileExists(atPath: outputURL.path)
+        outputURL.isFileURL && FileManager.default.fileExists(atPath: outputURL.path)
     }
 }

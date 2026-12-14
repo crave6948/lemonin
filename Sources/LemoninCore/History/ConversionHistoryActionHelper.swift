@@ -81,6 +81,8 @@ public struct ConversionHistoryMenuEntry: Sendable, Equatable {
     public let fileExists: Bool
     public let openTitle: String
     public let revealTitle: String
+    public let openSourceURL: URL?
+    public let copyOutputText: String?
     public let item: ConversionHistoryItem
     public let repeatDescriptor: ConversionHistoryRepeatDescriptor
 
@@ -91,6 +93,8 @@ public struct ConversionHistoryMenuEntry: Sendable, Equatable {
         fileExists: Bool,
         openTitle: String,
         revealTitle: String,
+        openSourceURL: URL? = nil,
+        copyOutputText: String? = nil,
         item: ConversionHistoryItem? = nil,
         repeatDescriptor: ConversionHistoryRepeatDescriptor? = nil
     ) {
@@ -100,6 +104,8 @@ public struct ConversionHistoryMenuEntry: Sendable, Equatable {
         self.fileExists = fileExists
         self.openTitle = openTitle
         self.revealTitle = revealTitle
+        self.openSourceURL = openSourceURL
+        self.copyOutputText = copyOutputText
         self.item = item ?? ConversionHistoryItem(sourceName: title, outputURL: outputURL)
         self.repeatDescriptor = repeatDescriptor ?? .unavailable(menuTitle: "Repeat (Source Unavailable)")
     }
@@ -111,13 +117,16 @@ public struct ConversionHistoryMenuEntry: Sendable, Equatable {
         preferences: AppPreferences = .shared,
         fileManager: FileManager = .default
     ) {
-        let exists = fileManager.fileExists(atPath: item.outputURL.path)
+        let isFileOutput = item.outputURL.isFileURL
+        let exists = isFileOutput && fileManager.fileExists(atPath: item.outputURL.path)
         let descriptor = ConversionHistoryActionHelper.repeatDescriptor(
             for: item,
             engine: engine,
             preferences: preferences,
             fileManager: fileManager
         )
+        let sourceWebURL = item.isWebURLSource ? item.sourceURL : nil
+        let copyText = item.isWebURLOutput ? item.outputURL.absoluteString : nil
         self.init(
             title: item.shortDisplayTitle(),
             toolTip: item.displayTitle,
@@ -125,6 +134,8 @@ public struct ConversionHistoryMenuEntry: Sendable, Equatable {
             fileExists: exists,
             openTitle: exists ? "Open File" : "Open File (Missing)",
             revealTitle: exists ? "Reveal in Finder" : "Reveal in Finder (Missing)",
+            openSourceURL: sourceWebURL,
+            copyOutputText: copyText,
             item: item,
             repeatDescriptor: descriptor
         )
@@ -172,7 +183,7 @@ public enum ConversionHistoryActionHelper {
         switch item.effectiveConversionKind {
         case .format(let target):
             let convertible = item.sourceURLs.contains { url in
-                !target.matches(fileExtension: url.pathExtension.lowercased()) &&
+                (WebURLClassifier.isValidWebURL(url) || !target.matches(fileExtension: url.pathExtension.lowercased())) &&
                 engine.canConvert(from: url, to: target)
             }
             if convertible {
@@ -272,7 +283,7 @@ public enum ConversionHistoryActionHelper {
         if categories.count == 1, let singleCategory = categories.first {
             return preferences.enabledSlices(for: singleCategory).filter { target in
                 target != excludedFormat &&
-                !urls.allSatisfy { target.matches(fileExtension: $0.pathExtension.lowercased()) } &&
+                (singleCategory == .url || !urls.allSatisfy { target.matches(fileExtension: $0.pathExtension.lowercased()) }) &&
                 urls.allSatisfy { engine.canConvert(from: $0, to: target) }
             }
         } else if categories.isSubset(of: [.image, .pdf]) {
@@ -303,6 +314,9 @@ public enum ConversionHistoryActionHelper {
             throw ConversionHistoryRepeatError.sourceUnavailable
         }
         for url in item.sourceURLs {
+            if WebURLClassifier.isValidWebURL(url) {
+                continue
+            }
             var isDir: ObjCBool = false
             guard url.isFileURL,
                   fileManager.fileExists(atPath: url.path, isDirectory: &isDir),
@@ -311,13 +325,14 @@ public enum ConversionHistoryActionHelper {
             }
         }
 
-        let effectiveDestination = destinationFolder ?? preferences.customOutputFolderURL
+        let effectiveDestination = destinationFolder
+            ?? (item.isWebURLSource ? preferences.configuredOutputFolderURL : preferences.customOutputFolderURL)
         var recordedItems: [ConversionHistoryItem] = []
 
         switch action {
         case .format(let target):
             let validURLs = item.sourceURLs.filter { url in
-                !target.matches(fileExtension: url.pathExtension.lowercased()) &&
+                (WebURLClassifier.isValidWebURL(url) || !target.matches(fileExtension: url.pathExtension.lowercased())) &&
                 engine.canConvert(from: url, to: target)
             }
             guard !validURLs.isEmpty else {
@@ -326,11 +341,19 @@ public enum ConversionHistoryActionHelper {
 
             for url in validURLs {
                 try Task.checkCancellation()
-                let outputURL = try await engine.convert(
-                    from: url,
-                    to: target,
-                    destinationFolder: effectiveDestination
-                )
+                let outputURL: URL
+                if target == .cleanURL && WebURLClassifier.isValidWebURL(url) {
+                    outputURL = try engine.cleanAndCopyURL(
+                        url,
+                        clipboardManager: clipboardManager ?? SystemClipboardManager.shared
+                    )
+                } else {
+                    outputURL = try await engine.convert(
+                        from: url,
+                        to: target,
+                        destinationFolder: effectiveDestination
+                    )
+                }
                 let recorded = ConversionHistoryItem(
                     sourceURL: url,
                     outputURL: outputURL,
@@ -370,7 +393,7 @@ public enum ConversionHistoryActionHelper {
                     pipeline: pipeline,
                     sourceURL: url,
                     destinationFolder: effectiveDestination,
-                    isSourcePersistent: true,
+                    isSourcePersistent: !WebURLClassifier.isValidWebURL(url),
                     clipboardManager: clipboardManager,
                     workspaceManager: workspaceManager
                 )
@@ -395,7 +418,8 @@ public enum ConversionHistoryActionHelper {
         workspaceManager: any WorkspaceManaging,
         fileManager: FileManager = .default
     ) -> Bool {
-        guard fileManager.fileExists(atPath: outputURL.path) else {
+        guard outputURL.isFileURL,
+              fileManager.fileExists(atPath: outputURL.path) else {
             return false
         }
         return workspaceManager.open(outputURL)
@@ -407,7 +431,8 @@ public enum ConversionHistoryActionHelper {
         workspaceManager: any WorkspaceManaging,
         fileManager: FileManager = .default
     ) -> Bool {
-        guard fileManager.fileExists(atPath: outputURL.path) else {
+        guard outputURL.isFileURL,
+              fileManager.fileExists(atPath: outputURL.path) else {
             return false
         }
         workspaceManager.activateFileViewerSelecting([outputURL])
