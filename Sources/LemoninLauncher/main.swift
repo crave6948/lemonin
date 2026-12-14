@@ -11,6 +11,8 @@ var dragMonitor: GlobalDragMonitor?
 var menuBarController: MenuBarController?
 
 delegate.onDidFinishLaunching = { @MainActor in
+    InputPromptRegistry.shared.defaultPrompter = AskInputDialogPresenter.shared
+
     let monitor = GlobalDragMonitor()
     GlobalDragMonitor.shared = monitor
     monitor.start()

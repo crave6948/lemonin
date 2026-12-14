@@ -510,6 +510,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                     )
                 }
                 SoundFeedback.shared.playSuccessSound()
+            } catch PipelineError.executionCancelled {
+                print("🍋 Clipboard pipeline '\(pipeline.name)' cancelled by user.")
             } catch {
                 print("❌ Clipboard pipeline execution failed: \(error.localizedDescription)")
                 showErrorAlert(

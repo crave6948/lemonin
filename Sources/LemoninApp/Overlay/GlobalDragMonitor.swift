@@ -1286,6 +1286,8 @@ public final class GlobalDragMonitor: ObservableObject {
                     )
                 }
                 SoundFeedback.shared.playSuccessSound()
+            } catch PipelineError.executionCancelled {
+                print("🍋 Text pipeline '\(pipeline.name)' cancelled by user.")
             } catch {
                 print("❌ Text pipeline execution failed: \(error.localizedDescription)")
                 showConversionErrorAlert(errors: [(url: URL(fileURLWithPath: "/Text"), error: error)])
@@ -1399,13 +1401,16 @@ public final class GlobalDragMonitor: ObservableObject {
 
             var successCount = 0
             var pipelineErrors: [(url: URL, error: Error)] = []
+            let batchCache = BatchInputCache()
 
             for url in urls {
                 do {
                     let result = try await conversionEngine.execute(
                         pipeline: pipeline,
                         sourceURL: url,
-                        destinationFolder: destinationFolder
+                        destinationFolder: destinationFolder,
+                        batchInputCache: batchCache,
+                        batchFileCount: urls.count
                     )
                     print("🍋 Pipeline '\(pipeline.name)' executed for \(url.lastPathComponent) -> final: \(result.finalURL.lastPathComponent)")
                     if let firstSaved = result.savedOutputURLs.first {
@@ -1416,6 +1421,9 @@ public final class GlobalDragMonitor: ObservableObject {
                         )
                     }
                     successCount += 1
+                } catch PipelineError.executionCancelled {
+                    print("🍋 Pipeline '\(pipeline.name)' cancelled by user.")
+                    break
                 } catch {
                     print("❌ Pipeline execution failed for \(url.lastPathComponent): \(error.localizedDescription)")
                     pipelineErrors.append((url: url, error: error))

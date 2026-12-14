@@ -1211,6 +1211,8 @@ public struct SettingsView: View {
                 .first
                 .map(String.init) ?? "cmd"
             return "$ \(bin)"
+        case .askInput(let config):
+            return "\(config.icon) \(config.title)"
         }
     }
 
@@ -1219,6 +1221,7 @@ public struct SettingsView: View {
         case .convert: return .blue
         case .action: return .green
         case .runCommand: return .orange
+        case .askInput: return .yellow
         }
     }
 
