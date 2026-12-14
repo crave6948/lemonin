@@ -88,6 +88,10 @@ final class LemoninTestRunner {
             try await PipelineEngineTests.runAll()
         }
 
+        await runAsyncSuite("AskInput") {
+            try await AskInputTests.runAll()
+        }
+
         await runAsyncSuite("Stage9MultiFileMultiLayer") {
             try await Stage9MultiFileMultiLayerTests.runAll()
         }

@@ -221,6 +221,7 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
         case convert(target: TargetFormat, saveOutput: Bool)
         case action(PipelineAction)
         case runCommand(config: CommandStepConfig)
+        case askInput(config: AskInputStepConfig)
     }
 
     private enum LegacyStepKind: Codable {
@@ -282,6 +283,12 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
         case outputMode
         case stdoutBehavior
         case stdoutFileExtension
+        case title
+        case subtitle
+        case icon
+        case submitLabel
+        case width
+        case items
         case kind
     }
 
@@ -328,6 +335,24 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
                     stdoutFileExtension: stdoutFileExt
                 )
                 self.kind = .runCommand(config: config)
+
+            case "askInput":
+                let title = (try? container.decodeIfPresent(String.self, forKey: .title)) ?? "Enter Input"
+                let subtitle = (try? container.decodeIfPresent(String.self, forKey: .subtitle)) ?? ""
+                let icon = (try? container.decodeIfPresent(String.self, forKey: .icon)) ?? "🍋"
+                let submitLabel = (try? container.decodeIfPresent(String.self, forKey: .submitLabel)) ?? "Continue"
+                let width = (try? container.decodeIfPresent(AskInputDialogWidth.self, forKey: .width)) ?? .md
+                let items = (try? container.decodeIfPresent([AskInputItem].self, forKey: .items)) ?? []
+                let config = AskInputStepConfig(
+                    id: self.id,
+                    title: title,
+                    subtitle: subtitle,
+                    icon: icon,
+                    submitLabel: submitLabel,
+                    width: width,
+                    items: items
+                )
+                self.kind = .askInput(config: config)
 
             default:
                 throw DecodingError.dataCorrupted(
@@ -388,6 +413,17 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
             if let onErr = config.onErrorCommand, !onErr.isEmpty {
                 try container.encode(onErr, forKey: .onErrorCommand)
             }
+
+        case .askInput(let config):
+            try container.encode("askInput", forKey: .type)
+            try container.encode(config.title, forKey: .title)
+            if !config.subtitle.isEmpty {
+                try container.encode(config.subtitle, forKey: .subtitle)
+            }
+            try container.encode(config.icon, forKey: .icon)
+            try container.encode(config.submitLabel, forKey: .submitLabel)
+            try container.encode(config.width, forKey: .width)
+            try container.encode(config.items, forKey: .items)
         }
     }
 
@@ -403,6 +439,10 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
         PipelineStep(id: id, kind: .runCommand(config: config))
     }
 
+    public static func askInput(config: AskInputStepConfig, id: UUID = UUID()) -> PipelineStep {
+        PipelineStep(id: id, kind: .askInput(config: config))
+    }
+
     public var displayName: String {
         switch kind {
         case .convert(let target, let saveOutput):
@@ -413,6 +453,9 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
             let trimmed = config.command.trimmingCharacters(in: .whitespacesAndNewlines)
             let firstWord = trimmed.components(separatedBy: .whitespaces).first ?? "Command"
             return "Run: \(firstWord)"
+        case .askInput(let config):
+            let title = config.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "Ask: \(title.isEmpty ? "Input" : title)"
         }
     }
 
@@ -424,6 +467,8 @@ public struct PipelineStep: Codable, Sendable, Equatable, Identifiable {
             return action.systemImageName
         case .runCommand:
             return "terminal"
+        case .askInput:
+            return "text.bubble"
         }
     }
 }

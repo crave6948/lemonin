@@ -12,6 +12,7 @@ public final class PipelineBuilderViewModel: ObservableObject {
     @Published public var shellInterpreter: String
     @Published public var isAdvancedMode: Bool = true
     @Published public var showingAddCommandSheet: Bool = false
+    @Published public var showingAskInputSheet: Bool = false
     @Published public var showingSimpleCommandSheet: Bool = false
     @Published public var editingStepIndex: Int? = nil
     @Published public var showingIconPopover: Bool = false
@@ -167,7 +168,10 @@ public struct PipelineBuilderSheet: View {
                 }
                 return config
             }()
-            CommandStepBuilderSheet(existingConfig: editingConfig) { config in
+            CommandStepBuilderSheet(
+                existingConfig: editingConfig,
+                availableInputFields: upstreamAskInputFields(before: viewModel.editingStepIndex ?? viewModel.steps.count)
+            ) { config in
                 if let idx = viewModel.editingStepIndex {
                     viewModel.updateStep(at: idx, with: .runCommand(config: config))
                 } else {
@@ -176,6 +180,39 @@ public struct PipelineBuilderSheet: View {
                 viewModel.editingStepIndex = nil
             }
         }
+        .sheet(isPresented: $viewModel.showingAskInputSheet) {
+            let editingAskConfig: AskInputStepConfig? = {
+                guard let idx = viewModel.editingStepIndex,
+                      idx >= 0 && idx < viewModel.steps.count,
+                      case .askInput(let config) = viewModel.steps[idx].kind else {
+                    return nil
+                }
+                return config
+            }()
+            AskInputStepBuilderSheet(existingConfig: editingAskConfig) { config in
+                if let idx = viewModel.editingStepIndex {
+                    let existingID = viewModel.steps[idx].id
+                    viewModel.updateStep(at: idx, with: .askInput(config: config, id: existingID))
+                } else {
+                    viewModel.addStep(.askInput(config: config))
+                }
+                viewModel.editingStepIndex = nil
+            }
+        }
+    }
+
+    private func upstreamAskInputFields(before stepIndex: Int) -> [AskInputFieldConfig] {
+        let upper = min(max(0, stepIndex), viewModel.steps.count)
+        var fields: [AskInputFieldConfig] = []
+        var seenKeys = Set<String>()
+        for idx in 0..<upper {
+            if case .askInput(let cfg) = viewModel.steps[idx].kind {
+                for f in cfg.fields where seenKeys.insert(f.sanitizedKey).inserted {
+                    fields.append(f)
+                }
+            }
+        }
+        return fields
     }
 
     private var headerBar: some View {
@@ -434,6 +471,28 @@ public struct PipelineBuilderSheet: View {
                 }
                 .buttonStyle(.borderless)
                 .font(.caption.weight(.semibold))
+
+            case .askInput(let config):
+                stepTypeBadge("Ask Input", color: .yellow)
+
+                Text("\(config.icon) \(config.title)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+
+                Text("\(config.fields.count) \(config.fields.count == 1 ? "field" : "fields")")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.14))
+                    .foregroundColor(.secondary)
+                    .cornerRadius(4)
+
+                Button("Edit") {
+                    viewModel.editingStepIndex = index
+                    viewModel.showingAskInputSheet = true
+                }
+                .buttonStyle(.borderless)
+                .font(.caption.weight(.semibold))
             }
 
             Spacer(minLength: 4)
@@ -513,6 +572,17 @@ public struct PipelineBuilderSheet: View {
                 viewModel.activeTray = nil
                 viewModel.editingStepIndex = nil
                 viewModel.showingAddCommandSheet = true
+            }
+
+            addStepOptionButton(
+                title: "Ask Input",
+                subtitle: "Custom dialog box",
+                systemImage: "text.bubble",
+                isActive: false
+            ) {
+                viewModel.activeTray = nil
+                viewModel.editingStepIndex = nil
+                viewModel.showingAskInputSheet = true
             }
         }
     }
@@ -652,6 +722,8 @@ public struct PipelineBuilderSheet: View {
                     .split(whereSeparator: \.isWhitespace)
                     .first
                     .map(String.init) ?? "cmd"
+            case .askInput(let config):
+                return "\(config.icon) \(config.title)"
             }
         }
         return "Flow: " + ([sources] + stepNames).joined(separator: " → ")
@@ -756,6 +828,7 @@ public final class CommandStepBuilderViewModel: ObservableObject {
 public struct CommandStepBuilderSheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel: CommandStepBuilderViewModel
+    private let availableInputFields: [AskInputFieldConfig]
     private let onSave: (CommandStepConfig) -> Void
 
     private static let placeholders = [
@@ -763,9 +836,14 @@ public struct CommandStepBuilderSheet: View {
         "{dir}", "{text}", "\"$LEMONIN_TEXT\"", "{url}", "{domain}", "\"$LEMONIN_URL\"", "{arguments}"
     ]
 
-    public init(existingConfig: CommandStepConfig? = nil, onSave: @escaping (CommandStepConfig) -> Void) {
+    public init(
+        existingConfig: CommandStepConfig? = nil,
+        availableInputFields: [AskInputFieldConfig] = [],
+        onSave: @escaping (CommandStepConfig) -> Void
+    ) {
         let vm = CommandStepBuilderViewModel(existingConfig: existingConfig)
         _viewModel = StateObject(wrappedValue: vm)
+        self.availableInputFields = availableInputFields
         self.onSave = onSave
     }
 
@@ -945,6 +1023,35 @@ public struct CommandStepBuilderSheet: View {
                     .controlSize(.mini)
                     .font(.system(size: 11, design: .monospaced))
                 }
+            }
+
+            if !availableInputFields.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("From Ask Input step(s):")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.orange)
+
+                    FlowLayout(spacing: 6) {
+                        ForEach(availableInputFields) { field in
+                            let token = field.fieldType == .secret ? "\"$\(field.envVarName)\"" : field.placeholderToken
+                            Button("\(token) (\(field.label))") {
+                                viewModel.appendPlaceholder(token)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.orange)
+                            .controlSize(.mini)
+                            .font(.system(size: 11, design: .monospaced))
+                        }
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.orange.opacity(0.28), lineWidth: 1)
+                )
+                .cornerRadius(8)
             }
         }
     }

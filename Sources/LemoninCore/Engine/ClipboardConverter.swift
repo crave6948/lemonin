@@ -298,6 +298,7 @@ public final class ClipboardConverter: Sendable {
                 var anyOutputFile = false
                 var lastFinalURL = urls[0]
                 var lastProducedText: String?
+                let batchCache = BatchInputCache()
 
                 for url in urls {
                     guard FileManager.default.fileExists(atPath: url.path) else {
@@ -309,7 +310,9 @@ public final class ClipboardConverter: Sendable {
                             sourceURL: url,
                             destinationFolder: effectiveDestination,
                             isSourcePersistent: true,
-                            clipboardManager: clipboardManager
+                            clipboardManager: clipboardManager,
+                            batchInputCache: batchCache,
+                            batchFileCount: urls.count
                         )
                         allSavedURLs.append(contentsOf: res.savedOutputURLs)
                         totalStepsCount += res.executedStepsCount

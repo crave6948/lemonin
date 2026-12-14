@@ -26,6 +26,8 @@ public struct PipelineBuilderHelper: Sendable {
                 if let onErr = config.onErrorCommand, !onErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     return true
                 }
+            } else if case .askInput = step.kind {
+                return true
             }
         }
 
@@ -201,6 +203,10 @@ public struct PipelineBuilderHelper: Sendable {
                     isTerminalActionOnly: true
                 )
             }
+
+        case .askInput:
+            let priorSteps = Array(currentSteps.dropLast())
+            return compatibleNextSteps(for: priorSteps, sourceCategories: sourceCategories)
         }
     }
 
@@ -248,6 +254,9 @@ public struct PipelineBuilderHelper: Sendable {
                 case .none:
                     parts.append("Runs command with no output")
                 }
+            case .askInput(let config):
+                let title = config.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                parts.append("Asks user for input (\(title.isEmpty ? "Dialog" : title))")
             }
         }
 
@@ -261,7 +270,7 @@ public struct PipelineBuilderHelper: Sendable {
 
         for i in 1..<parts.count {
             let part = parts[i]
-            if part.hasPrefix("Runs ") || part.hasPrefix("Saves ") || part.hasPrefix("Converts ") {
+            if part.hasPrefix("Runs ") || part.hasPrefix("Saves ") || part.hasPrefix("Converts ") || part.hasPrefix("Asks ") {
                 parts[i] = part.prefix(1).lowercased() + part.dropFirst()
             }
         }

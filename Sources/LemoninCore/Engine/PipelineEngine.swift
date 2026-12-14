@@ -9,6 +9,7 @@ public struct PipelineEngine: Sendable {
     public let conversionEngine: ConversionEngine
     public let customClipboardManager: (any ClipboardManaging)?
     public let customWorkspaceManager: (any WorkspaceManaging)?
+    public let customInputPrompter: (any InputPrompting)?
 
     @MainActor
     public var clipboardManager: any ClipboardManaging {
@@ -23,11 +24,13 @@ public struct PipelineEngine: Sendable {
     public init(
         conversionEngine: ConversionEngine = ConversionEngine(),
         clipboardManager: (any ClipboardManaging)? = nil,
-        workspaceManager: (any WorkspaceManaging)? = nil
+        workspaceManager: (any WorkspaceManaging)? = nil,
+        inputPrompter: (any InputPrompting)? = nil
     ) {
         self.conversionEngine = conversionEngine
         self.customClipboardManager = clipboardManager
         self.customWorkspaceManager = workspaceManager
+        self.customInputPrompter = inputPrompter
     }
 
     public static func stripSingleTrailingNewline(_ text: String) -> String {
@@ -45,7 +48,9 @@ public struct PipelineEngine: Sendable {
         pipeline: ConversionPipeline,
         sourceURL: URL,
         destinationFolder: URL? = nil,
-        isSourcePersistent: Bool = true
+        isSourcePersistent: Bool = true,
+        batchInputCache: BatchInputCache? = nil,
+        batchFileCount: Int = 1
     ) async throws -> PipelineExecutionResult {
         guard !pipeline.steps.isEmpty else {
             throw PipelineError.emptyPipeline
@@ -97,6 +102,7 @@ public struct PipelineEngine: Sendable {
         var producedText: String? = nil
         let sourceWebURL: URL? = isWebURLSource ? sourceURL : nil
         var isCurrentWebURLArtifact = isWebURLSource
+        var variables: [String: String] = [:]
 
         defer {
             try? FileManager.default.removeItem(at: tempDir)
@@ -282,14 +288,16 @@ public struct PipelineEngine: Sendable {
                             config.workingDirectory,
                             currentURL: currentURL,
                             outputURL: currentURL,
-                            effectiveDirURL: effectiveDirURL
+                            effectiveDirURL: effectiveDirURL,
+                            variables: variables
                         )
 
                         let resolvedExpectedPath = resolvePathPlaceholders(
                             in: expectedRaw,
                             currentURL: currentURL,
                             outputURL: currentURL,
-                            directoryURL: effectiveDirURL
+                            directoryURL: effectiveDirURL,
+                            variables: variables
                         )
                         let expectedFileURL: URL
                         if (resolvedExpectedPath as NSString).isAbsolutePath {
@@ -305,14 +313,16 @@ public struct PipelineEngine: Sendable {
                             outputURL: expectedFileURL,
                             effectiveDirURL: effectiveDirURL,
                             resolvedText: resolvedText,
-                            sourceWebURL: sourceWebURL
+                            sourceWebURL: sourceWebURL,
+                            variables: variables
                         )
 
                         let resolvedCmd = resolveCommandPlaceholdersForExecution(
                             in: trimmedCommand,
                             arguments: trimmedArgs,
                             hasResolvedText: resolvedText != nil,
-                            hasSourceWebURL: sourceWebURL != nil
+                            hasSourceWebURL: sourceWebURL != nil,
+                            variables: variables
                         )
 
                         let procResult = try await executeShellCommandStep(
@@ -325,6 +335,7 @@ public struct PipelineEngine: Sendable {
                             customArguments: trimmedArgs,
                             hasResolvedText: resolvedText != nil,
                             hasSourceWebURL: sourceWebURL != nil,
+                            variables: variables,
                             stepIndex: index,
                             stepDescription: step.displayName
                         )
@@ -355,7 +366,8 @@ public struct PipelineEngine: Sendable {
                                 in: exp,
                                 currentURL: currentURL,
                                 outputURL: currentURL,
-                                directoryURL: effectiveDirURL
+                                directoryURL: effectiveDirURL,
+                                variables: variables
                             ).trimmingCharacters(in: .whitespacesAndNewlines)
                             let candidateComponent = (resolvedExp as NSString).lastPathComponent
                             let invalidNames: Set<String> = ["", ".", "..", "/"]
@@ -390,7 +402,8 @@ public struct PipelineEngine: Sendable {
                             config.workingDirectory,
                             currentURL: currentURL,
                             outputURL: tempOutputURL,
-                            effectiveDirURL: effectiveDirURL
+                            effectiveDirURL: effectiveDirURL,
+                            variables: variables
                         )
 
                         let stepEnv = makeStepExecutionEnvironment(
@@ -400,14 +413,16 @@ public struct PipelineEngine: Sendable {
                             outputURL: tempOutputURL,
                             effectiveDirURL: effectiveDirURL,
                             resolvedText: resolvedText,
-                            sourceWebURL: sourceWebURL
+                            sourceWebURL: sourceWebURL,
+                            variables: variables
                         )
 
                         let resolvedCmd = resolveCommandPlaceholdersForExecution(
                             in: trimmedCommand,
                             arguments: trimmedArgs,
                             hasResolvedText: resolvedText != nil,
-                            hasSourceWebURL: sourceWebURL != nil
+                            hasSourceWebURL: sourceWebURL != nil,
+                            variables: variables
                         )
 
                         _ = try await executeShellCommandStep(
@@ -420,6 +435,7 @@ public struct PipelineEngine: Sendable {
                             customArguments: trimmedArgs,
                             hasResolvedText: resolvedText != nil,
                             hasSourceWebURL: sourceWebURL != nil,
+                            variables: variables,
                             stepIndex: index,
                             stepDescription: step.displayName
                         )
@@ -463,7 +479,8 @@ public struct PipelineEngine: Sendable {
                         config.workingDirectory,
                         currentURL: currentURL,
                         outputURL: currentURL,
-                        effectiveDirURL: effectiveDirURL
+                        effectiveDirURL: effectiveDirURL,
+                        variables: variables
                     )
 
                     let stepEnv = makeStepExecutionEnvironment(
@@ -473,14 +490,16 @@ public struct PipelineEngine: Sendable {
                         outputURL: currentURL,
                         effectiveDirURL: effectiveDirURL,
                         resolvedText: resolvedText,
-                        sourceWebURL: sourceWebURL
+                        sourceWebURL: sourceWebURL,
+                        variables: variables
                     )
 
                     let resolvedCmd = resolveCommandPlaceholdersForExecution(
                         in: trimmedCommand,
                         arguments: trimmedArgs,
                         hasResolvedText: resolvedText != nil,
-                        hasSourceWebURL: sourceWebURL != nil
+                        hasSourceWebURL: sourceWebURL != nil,
+                        variables: variables
                     )
 
                     let procResult = try await executeShellCommandStep(
@@ -493,6 +512,7 @@ public struct PipelineEngine: Sendable {
                         customArguments: trimmedArgs,
                         hasResolvedText: resolvedText != nil,
                         hasSourceWebURL: sourceWebURL != nil,
+                        variables: variables,
                         stepIndex: index,
                         stepDescription: step.displayName
                     )
@@ -682,7 +702,8 @@ public struct PipelineEngine: Sendable {
                         config.workingDirectory,
                         currentURL: currentURL,
                         outputURL: currentURL,
-                        effectiveDirURL: effectiveDirURL
+                        effectiveDirURL: effectiveDirURL,
+                        variables: variables
                     )
 
                     let stepEnv = makeStepExecutionEnvironment(
@@ -692,14 +713,16 @@ public struct PipelineEngine: Sendable {
                         outputURL: currentURL,
                         effectiveDirURL: effectiveDirURL,
                         resolvedText: resolvedText,
-                        sourceWebURL: sourceWebURL
+                        sourceWebURL: sourceWebURL,
+                        variables: variables
                     )
 
                     let resolvedCmd = resolveCommandPlaceholdersForExecution(
                         in: trimmedCommand,
                         arguments: trimmedArgs,
                         hasResolvedText: resolvedText != nil,
-                        hasSourceWebURL: sourceWebURL != nil
+                        hasSourceWebURL: sourceWebURL != nil,
+                        variables: variables
                     )
 
                     _ = try await executeShellCommandStep(
@@ -712,6 +735,7 @@ public struct PipelineEngine: Sendable {
                         customArguments: trimmedArgs,
                         hasResolvedText: resolvedText != nil,
                         hasSourceWebURL: sourceWebURL != nil,
+                        variables: variables,
                         stepIndex: index,
                         stepDescription: step.displayName
                     )
@@ -721,6 +745,61 @@ public struct PipelineEngine: Sendable {
                     hasActiveArtifact = false
                     producedText = nil
                 }
+
+            case .askInput(let config):
+                if let cached = batchInputCache?.values(for: step.id) {
+                    for (k, v) in cached {
+                        variables[k] = v
+                    }
+                    continue
+                }
+
+                let activePrompter: (any InputPrompting)?
+                if let custom = self.customInputPrompter {
+                    activePrompter = custom
+                } else {
+                    activePrompter = await MainActor.run { InputPromptRegistry.shared.defaultPrompter }
+                }
+
+                guard let prompter = activePrompter else {
+                    throw PipelineError.stepFailed(
+                        stepIndex: index,
+                        stepDescription: step.displayName,
+                        underlyingReason: "No input dialog presenter is configured."
+                    )
+                }
+
+                let context = AskInputPromptContext(
+                    primaryFileURL: sourceURL,
+                    fileCount: batchFileCount
+                )
+
+                let responses: [String: String]?
+                do {
+                    responses = try await prompter.prompt(config: config, context: context)
+                } catch is CancellationError {
+                    throw PipelineError.executionCancelled
+                } catch let pError as PipelineError {
+                    throw pError
+                } catch {
+                    throw PipelineError.stepFailed(
+                        stepIndex: index,
+                        stepDescription: step.displayName,
+                        underlyingReason: error.localizedDescription
+                    )
+                }
+
+                guard let responses else {
+                    throw PipelineError.executionCancelled
+                }
+
+                var sanitized: [String: String] = [:]
+                for (rawKey, val) in responses {
+                    let key = AskInputStepConfig.sanitizeVariableKey(rawKey)
+                    sanitized[key] = val
+                    variables[key] = val
+                }
+                batchInputCache?.store(sanitized, for: step.id)
             }
         }
 
@@ -739,7 +818,8 @@ public struct PipelineEngine: Sendable {
         _ workingDirectory: String?,
         currentURL: URL,
         outputURL: URL,
-        effectiveDirURL: URL
+        effectiveDirURL: URL,
+        variables: [String: String] = [:]
     ) -> URL {
         let trimmed = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmed = trimmed, !trimmed.isEmpty {
@@ -747,7 +827,8 @@ public struct PipelineEngine: Sendable {
                 in: trimmed,
                 currentURL: currentURL,
                 outputURL: outputURL,
-                directoryURL: effectiveDirURL
+                directoryURL: effectiveDirURL,
+                variables: variables
             )
             return URL(fileURLWithPath: resolvedPath, isDirectory: true)
         }
@@ -831,7 +912,8 @@ public struct PipelineEngine: Sendable {
         outputURL: URL,
         effectiveDirURL: URL,
         resolvedText: String?,
-        sourceWebURL: URL? = nil
+        sourceWebURL: URL? = nil,
+        variables: [String: String] = [:]
     ) -> [String: String] {
         var env = base
         if hasActiveArtifact {
@@ -857,6 +939,10 @@ public struct PipelineEngine: Sendable {
             env.removeValue(forKey: "LEMONIN_URL")
             env.removeValue(forKey: "LEMONIN_DOMAIN")
         }
+        for (rawKey, val) in variables {
+            let key = AskInputStepConfig.sanitizeVariableKey(rawKey)
+            env["LEMONIN_VAR_\(key.uppercased())"] = val
+        }
         return env
     }
 
@@ -870,6 +956,7 @@ public struct PipelineEngine: Sendable {
         customArguments: String,
         hasResolvedText: Bool,
         hasSourceWebURL: Bool = false,
+        variables: [String: String] = [:],
         stepIndex: Int,
         stepDescription: String
     ) async throws -> ShellProcessResult {
@@ -889,7 +976,8 @@ public struct PipelineEngine: Sendable {
                         in: onErr,
                         arguments: customArguments,
                         hasResolvedText: hasResolvedText,
-                        hasSourceWebURL: hasSourceWebURL
+                        hasSourceWebURL: hasSourceWebURL,
+                        variables: variables
                     )
                     _ = try? await runShellProcessDetailed(
                         interpreter: interpreter,
@@ -988,18 +1076,24 @@ extension ConversionEngine {
         destinationFolder: URL? = nil,
         isSourcePersistent: Bool = true,
         clipboardManager: (any ClipboardManaging)? = nil,
-        workspaceManager: (any WorkspaceManaging)? = nil
+        workspaceManager: (any WorkspaceManaging)? = nil,
+        inputPrompter: (any InputPrompting)? = nil,
+        batchInputCache: BatchInputCache? = nil,
+        batchFileCount: Int = 1
     ) async throws -> PipelineExecutionResult {
         let engine = PipelineEngine(
             conversionEngine: self,
             clipboardManager: clipboardManager,
-            workspaceManager: workspaceManager
+            workspaceManager: workspaceManager,
+            inputPrompter: inputPrompter
         )
         return try await engine.execute(
             pipeline: pipeline,
             sourceURL: sourceURL,
             destinationFolder: destinationFolder,
-            isSourcePersistent: isSourcePersistent
+            isSourcePersistent: isSourcePersistent,
+            batchInputCache: batchInputCache,
+            batchFileCount: batchFileCount
         )
     }
 }
@@ -1036,10 +1130,29 @@ private func startsWithScalars(_ scalars: [UnicodeScalar], at index: Int, prefix
     return true
 }
 
+private let varPlaceholderPrefixScalars: [UnicodeScalar] = Array("{var:".unicodeScalars)
+
 private func matchCommandPlaceholder(in scalars: [UnicodeScalar], at index: Int) -> (token: String, count: Int)? {
     guard index < scalars.count, scalars[index] == "{" else { return nil }
     for (token, tokenScalars) in commandPlaceholderTokens where startsWithScalars(scalars, at: index, prefix: tokenScalars) {
         return (token, tokenScalars.count)
+    }
+    if startsWithScalars(scalars, at: index, prefix: varPlaceholderPrefixScalars) {
+        let keyStart = index + varPlaceholderPrefixScalars.count
+        var j = keyStart
+        while j < scalars.count {
+            let s = scalars[j]
+            let isKeyChar = (s >= "a" && s <= "z") || (s >= "A" && s <= "Z") || (s >= "0" && s <= "9") || s == "_"
+            if isKeyChar {
+                j += 1
+            } else {
+                break
+            }
+        }
+        if j > keyStart && j < scalars.count && scalars[j] == "}" {
+            let token = String(String.UnicodeScalarView(scalars[index...j]))
+            return (token, j - index + 1)
+        }
     }
     return nil
 }
@@ -1460,7 +1573,8 @@ public func resolveCommandPlaceholdersForExecution(
     in template: String,
     arguments: String,
     hasResolvedText: Bool = true,
-    hasSourceWebURL: Bool = false
+    hasSourceWebURL: Bool = false,
+    variables: [String: String] = [:]
 ) -> String {
     let working = expandCommandArguments(in: template, arguments: arguments)
 
@@ -1478,6 +1592,10 @@ public func resolveCommandPlaceholdersForExecution(
         tokenMap["{url}"] = "\"$LEMONIN_URL\""
         tokenMap["{domain}"] = "\"$LEMONIN_DOMAIN\""
     }
+    for rawKey in variables.keys {
+        let key = AskInputStepConfig.sanitizeVariableKey(rawKey)
+        tokenMap["{var:\(key)}"] = "\"$LEMONIN_VAR_\(key.uppercased())\""
+    }
 
     let scan = scanCommandTemplate(working, replacements: tokenMap)
     if scan.quoteEmbeddedPlaceholder != nil {
@@ -1493,7 +1611,8 @@ public func resolveCommandPlaceholders(
     arguments: String,
     directoryURL: URL? = nil,
     resolvedText: String? = nil,
-    sourceWebURL: URL? = nil
+    sourceWebURL: URL? = nil,
+    variables: [String: String] = [:]
 ) -> String {
     let filename = currentURL.deletingPathExtension().lastPathComponent
     let ext = currentURL.pathExtension
@@ -1521,6 +1640,10 @@ public func resolveCommandPlaceholders(
         tokenMap["{url}"] = shellEscape(sourceWebURL.absoluteString)
         tokenMap["{domain}"] = shellEscape(sourceWebURL.host ?? "")
     }
+    for (rawKey, val) in variables {
+        let key = AskInputStepConfig.sanitizeVariableKey(rawKey)
+        tokenMap["{var:\(key)}"] = shellEscape(val)
+    }
 
     let scan = scanCommandTemplate(working, replacements: tokenMap)
     if scan.quoteEmbeddedPlaceholder != nil {
@@ -1533,19 +1656,24 @@ public func resolvePathPlaceholders(
     in template: String,
     currentURL: URL,
     outputURL: URL,
-    directoryURL: URL? = nil
+    directoryURL: URL? = nil,
+    variables: [String: String] = [:]
 ) -> String {
     let filename = currentURL.deletingPathExtension().lastPathComponent
     let ext = currentURL.pathExtension
     let dir = (directoryURL ?? currentURL.deletingLastPathComponent()).path
 
-    let replacements: [(placeholder: String, value: String)] = [
+    var replacements: [(placeholder: String, value: String)] = [
         ("{input}", currentURL.path),
         ("{output}", outputURL.path),
         ("{filename}", filename),
         ("{ext}", ext),
         ("{dir}", dir)
     ]
+    for (rawKey, val) in variables {
+        let key = AskInputStepConfig.sanitizeVariableKey(rawKey)
+        replacements.append(("{var:\(key)}", val))
+    }
     return replacePlaceholdersSinglePass(in: template, replacements: replacements)
 }
 
@@ -1554,6 +1682,9 @@ public func makeEnvironmentWithInjectedPath(
 ) -> [String: String] {
     var env = baseEnvironment
     for key in ["LEMONIN_INPUT", "LEMONIN_OUTPUT", "LEMONIN_FILENAME", "LEMONIN_EXT", "LEMONIN_DIR", "LEMONIN_TEXT", "LEMONIN_URL", "LEMONIN_DOMAIN"] {
+        env.removeValue(forKey: key)
+    }
+    for key in env.keys where key.hasPrefix("LEMONIN_VAR_") {
         env.removeValue(forKey: key)
     }
 
