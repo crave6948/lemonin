@@ -1017,9 +1017,9 @@ public struct SettingsView: View {
                     Text("Automate multi-step conversions & actions on the lemon pie.")
                         .font(.caption)
                         .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-
-                Spacer()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 6) {
                     Button(action: {
@@ -1071,18 +1071,21 @@ public struct SettingsView: View {
                     .fixedSize()
                     .help("More pipeline actions")
                 }
+                .fixedSize()
             }
 
             if let msg = viewModel.bannerMessage {
                 Text(msg)
                     .font(.caption)
                     .foregroundColor(.accentColor)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity)
             }
 
             let pipelinesList = preferences.pipelines
 
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: true) {
                 VStack(spacing: 8) {
                     ForEach(pipelinesList) { pipeline in
                         HStack(alignment: .center, spacing: 12) {
@@ -1110,6 +1113,8 @@ public struct SettingsView: View {
                                 FlowLayout(spacing: 4) {
                                     Text(pipeline.supportedSources.map(\.displayName).joined(separator: " / "))
                                         .font(.system(size: 10, weight: .medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(Color.secondary.opacity(0.12))
@@ -1123,6 +1128,8 @@ public struct SettingsView: View {
 
                                         Text(pipelineStepPillText(step))
                                             .font(.system(size: 10, weight: .semibold, design: stepIsCommand(step) ? .monospaced : .rounded))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(pipelineStepPillColor(step).opacity(0.14))
@@ -1132,8 +1139,7 @@ public struct SettingsView: View {
                                 }
                                 .padding(.top, 2)
                             }
-
-                            Spacer(minLength: 8)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                             HStack(spacing: 6) {
                                 Button(action: {
@@ -1162,8 +1168,10 @@ public struct SettingsView: View {
                                 .disabled(pipelinesList.count <= 1)
                                 .help("Delete Pipeline")
                             }
+                            .fixedSize()
                         }
                         .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(NSColor.controlBackgroundColor).opacity(0.7))
                         .overlay(
                             RoundedRectangle(cornerRadius: 9)
@@ -1174,21 +1182,25 @@ public struct SettingsView: View {
                     }
                 }
                 .padding(.trailing, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack {
                 Text("\(pipelinesList.filter { $0.isEnabled }.count) / \(pipelinesList.count) pipelines active")
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
 
                 Spacer()
 
                 Text("Changes apply immediately to radial pie")
                     .font(.caption2)
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             preferences.reloadPipelinesFromDisk()
         }
@@ -1412,7 +1424,7 @@ struct FlowLayout: Layout {
     private func computeRows(proposalWidth: CGFloat?, subviews: Subviews) -> (rows: [Row], totalSize: CGSize) {
         let maxWidth: CGFloat
         if let proposalWidth, proposalWidth.isFinite {
-            maxWidth = proposalWidth
+            maxWidth = max(0, proposalWidth)
         } else {
             maxWidth = .infinity
         }
@@ -1421,7 +1433,11 @@ struct FlowLayout: Layout {
         var currentRow = Row()
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            var size = subview.sizeThatFits(.unspecified)
+            if maxWidth.isFinite && size.width > maxWidth {
+                let constrained = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+                size = CGSize(width: min(constrained.width, maxWidth), height: constrained.height)
+            }
             let neededWidth = currentRow.items.isEmpty ? size.width : currentRow.width + spacing + size.width
 
             if !currentRow.items.isEmpty && neededWidth > maxWidth {
@@ -1444,7 +1460,8 @@ struct FlowLayout: Layout {
         let totalHeight = rows.reduce(CGFloat.zero) { $0 + $1.height }
             + spacing * CGFloat(max(0, rows.count - 1))
         let maxRowWidth = rows.map(\.width).max() ?? 0
+        let reportedWidth = maxWidth.isFinite ? min(maxRowWidth, maxWidth) : maxRowWidth
 
-        return (rows: rows, totalSize: CGSize(width: maxRowWidth, height: totalHeight))
+        return (rows: rows, totalSize: CGSize(width: reportedWidth, height: totalHeight))
     }
 }

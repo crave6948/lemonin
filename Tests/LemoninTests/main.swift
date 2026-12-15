@@ -124,6 +124,10 @@ final class LemoninTestRunner {
             try await URLSupportTests.runAll()
         }
 
+        runSuite("SettingsViewLayout") {
+            try SettingsViewLayoutTests.runAll()
+        }
+
         if ProcessInfo.processInfo.environment["ENABLE_REAL_SAMPLES"] == "1" {
             await runAsyncSuite("RealFileSampleTests") {
                 try await RealFileSampleTests.runAll()
