@@ -1012,7 +1012,7 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Custom Pipelines")
+                    Text("🍋 Custom Pipelines")
                         .font(.headline)
                     Text("Automate multi-step conversions & actions on the lemon pie.")
                         .font(.caption)
@@ -1111,15 +1111,18 @@ public struct SettingsView: View {
                                 }
 
                                 FlowLayout(spacing: 4) {
-                                    Text(pipeline.supportedSources.map(\.displayName).joined(separator: " / "))
-                                        .font(.system(size: 10, weight: .medium))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.secondary.opacity(0.12))
-                                        .foregroundColor(.secondary)
-                                        .cornerRadius(4)
+                                    ForEach(pipeline.supportedSources, id: \.self) { source in
+                                        let badgeColor = sourceCategoryPillColor(source)
+                                        Text(sourceCategoryPillText(source))
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(badgeColor.opacity(0.14))
+                                            .foregroundColor(badgeColor)
+                                            .cornerRadius(4)
+                                    }
 
                                     ForEach(pipeline.steps) { step in
                                         Image(systemName: "chevron.right")
@@ -1203,6 +1206,28 @@ public struct SettingsView: View {
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             preferences.reloadPipelinesFromDisk()
+        }
+    }
+
+    private func sourceCategoryPillText(_ category: SourceCategory) -> String {
+        switch category {
+        case .image: return "🖼️ \(category.displayName)"
+        case .pdf: return "📄 \(category.displayName)"
+        case .video: return "🎬 \(category.displayName)"
+        case .text: return "📝 \(category.displayName)"
+        case .url: return "🔗 \(category.displayName)"
+        case .unknown: return "📁 \(category.displayName)"
+        }
+    }
+
+    private func sourceCategoryPillColor(_ category: SourceCategory) -> Color {
+        switch category {
+        case .image: return .purple
+        case .pdf: return .red
+        case .video: return .indigo
+        case .text: return .teal
+        case .url: return .pink
+        case .unknown: return .secondary
         }
     }
 
